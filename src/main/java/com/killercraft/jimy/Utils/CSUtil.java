@@ -14,6 +14,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 import static com.killercraft.jimy.ConfigManager.CSConfig.update;
 import static com.killercraft.jimy.ConfigManager.CSDataUtil.*;
@@ -34,6 +36,13 @@ public class CSUtil {
 
     /** Players whose purchase is currently being processed (prevents double-spend on slow MySQL queries). */
     public static final Set<UUID> clickingPlayers = ConcurrentHashMap.newKeySet();
+    /**
+     * Per-shop purchase queues for MySQL mode. Purchases of the same shop are processed one at
+     * a time (load shop -> deduct -> persist) so concurrent buyers can neither oversell limited
+     * stock nor overwrite each other's stock changes with a stale snapshot.
+     */
+    private static final ConcurrentHashMap<String, Deque<Runnable>> shopPurchaseQueues = new ConcurrentHashMap<>();
+    private static final Set<String> shopPurchaseBusy = ConcurrentHashMap.newKeySet();
 
     private static String msg(String key) {
         return langMap.getOrDefault(key, "");
@@ -487,44 +496,87 @@ public class CSUtil {
                     player.sendMessage(msg("NoShop"));
                     return;
                 }
-                handleClick(gs, player, slot, false, null);
+                handleClick(gs, player, slot, false, null, null);
             } finally {
                 clickingPlayers.remove(player.getUniqueId());
             }
         } else {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                GuiShop loadedShop;
-                HashMap<String, Integer> loadedBalances;
-                try {
-                    loadedShop = csb.selectShop(shopName);
-                    // Preload balances off the main thread so the purchase pre-check does not
-                    // issue a synchronous JDBC query while handling the click.
-                    loadedBalances = loadedShop == null ? null : csb.loadPlayerData(player.getName());
-                } catch (Throwable t) {
-                    plugin.getLogger().warning("Loading shop data failed: " + t);
-                    loadedShop = null;
-                    loadedBalances = null;
-                }
-                final GuiShop gs = loadedShop;
-                final HashMap<String, Integer> balances = loadedBalances;
+            enqueueShopPurchase(shopName, () -> processShopPurchase(shopName, player, slot));
+        }
+    }
+
+    private static void enqueueShopPurchase(String shopName, Runnable task) {
+        Deque<Runnable> queue = shopPurchaseQueues.computeIfAbsent(shopName, k -> new ConcurrentLinkedDeque<>());
+        queue.add(task);
+        if (shopPurchaseBusy.add(shopName)) {
+            runNextShopPurchase(shopName);
+        }
+    }
+
+    private static void runNextShopPurchase(String shopName) {
+        Deque<Runnable> queue = shopPurchaseQueues.get(shopName);
+        Runnable task = queue == null ? null : queue.poll();
+        if (task == null) {
+            shopPurchaseBusy.remove(shopName);
+            // A task may have been enqueued between poll() and remove(): re-check so it is
+            // never left waiting for a queue that is no longer marked busy.
+            queue = shopPurchaseQueues.get(shopName);
+            if (queue != null && !queue.isEmpty() && shopPurchaseBusy.add(shopName)) {
+                runNextShopPurchase(shopName);
+            }
+            return;
+        }
+        try {
+            task.run();
+        } catch (Throwable t) {
+            plugin.getLogger().warning("Purchase task failed: " + t);
+            completeShopPurchase(shopName);
+        }
+    }
+
+    private static void completeShopPurchase(String shopName) {
+        runNextShopPurchase(shopName);
+    }
+
+    private static void processShopPurchase(String shopName, Player player, int slot) {
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            GuiShop loadedShop;
+            HashMap<String, Integer> loadedBalances;
+            try {
+                // Always reload the shop inside the serialized task so the stock check sees
+                // the result of the previous purchase instead of a stale snapshot.
+                loadedShop = csb.selectShop(shopName);
+                loadedBalances = loadedShop == null ? null : csb.loadPlayerData(player.getName());
+            } catch (Throwable t) {
+                plugin.getLogger().warning("Loading shop data failed: " + t);
+                loadedShop = null;
+                loadedBalances = null;
+            }
+            final GuiShop gs = loadedShop;
+            final HashMap<String, Integer> balances = loadedBalances;
+            try {
                 Bukkit.getScheduler().runTask(plugin, () -> {
+                    Runnable done = () -> {
+                        clickingPlayers.remove(player.getUniqueId());
+                        completeShopPurchase(shopName);
+                    };
                     if (gs == null) {
                         player.sendMessage(msg("NoShop"));
-                        clickingPlayers.remove(player.getUniqueId());
+                        done.run();
                         return;
                     }
-                    boolean pendingAsync;
                     try {
-                        pendingAsync = handleClick(gs, player, slot, true, balances);
+                        handleClick(gs, player, slot, true, balances, done);
                     } catch (Throwable t) {
                         plugin.getLogger().warning("Handling purchase failed: " + t);
-                        pendingAsync = false;
+                        done.run();
                     }
-                    // When a cost deduction is scheduled, its callback releases the lock.
-                    if (!pendingAsync) clickingPlayers.remove(player.getUniqueId());
                 });
-            });
-        }
+            } catch (Throwable t) {
+                clickingPlayers.remove(player.getUniqueId());
+                completeShopPurchase(shopName);
+            }
+        });
     }
 
     private static int parsePositiveInt(String text) {
@@ -541,16 +593,16 @@ public class CSUtil {
      * deductions are executed off the main thread; in that case this returns true and the
      * caller must not release {@link #clickingPlayers} until the async callback finishes.
      */
-    private static boolean handleClick(GuiShop gs, Player player, int slot, boolean mysql,
-                                       Map<String, Integer> costBalances) {
+    private static void handleClick(GuiShop gs, Player player, int slot, boolean mysql,
+                                    Map<String, Integer> costBalances, Runnable onDone) {
         HashMap<Integer, ItemStack> items = gs.getItems();
-        if (!items.containsKey(slot)) return false;
+        if (!items.containsKey(slot)) { finishDone(onDone); return; }
         ItemStack stack = items.get(slot);
-        if (stack == null || !stack.hasItemMeta()) return false;
+        if (stack == null || !stack.hasItemMeta()) { finishDone(onDone); return; }
         ItemMeta oMeta = stack.getItemMeta();
-        if (oMeta == null) return false;
+        if (oMeta == null) { finishDone(onDone); return; }
         List<String> lores = oMeta.getLore();
-        if (lores == null) return false;
+        if (lores == null) { finishDone(onDone); return; }
 
         // Reject sold-out items before charging the player.
         for (String lore : lores) {
@@ -560,12 +612,14 @@ public class CSUtil {
                 if (s.length > 2 && s[1].equalsIgnoreCase("limit")
                         && Integer.parseInt(s[2].trim()) <= 0) {
                     player.sendMessage(msg("NoStock"));
-                    return false;
+                    finishDone(onDone);
+                    return;
                 }
                 if (s.length > 3 && s[1].equalsIgnoreCase("daylimit")
                         && Integer.parseInt(s[3].trim()) <= 0) {
                     player.sendMessage(msg("NoStock"));
-                    return false;
+                    finishDone(onDone);
+                    return;
                 }
             } catch (NumberFormatException ignored) {
             }
@@ -633,7 +687,8 @@ public class CSUtil {
         }
         if (!isBuy) {
             player.sendMessage(msg("NoNeed"));
-            return false;
+            finishDone(onDone);
+            return;
         }
 
         LinkedHashMap<String, Integer> costTakes = new LinkedHashMap<>();
@@ -658,25 +713,34 @@ public class CSUtil {
                     deducted = false;
                 }
                 final boolean ok = deducted;
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    try {
+                try {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
                         if (!ok) {
                             player.sendMessage(msg("NoNeed"));
+                            finishDone(onDone);
                             return;
                         }
-                        finishPurchase(gs, player, slot, stack, oMeta, lores, items, takeList,
-                                true, true, costTakes);
-                    } finally {
-                        clickingPlayers.remove(player.getUniqueId());
-                    }
-                });
+                        try {
+                            finishPurchase(gs, player, slot, stack, oMeta, lores, items, takeList,
+                                    true, true, costTakes, onDone);
+                        } catch (Throwable t) {
+                            plugin.getLogger().warning("Finishing purchase failed: " + t);
+                            finishDone(onDone);
+                        }
+                    });
+                } catch (Throwable t) {
+                    finishDone(onDone);
+                }
             });
-            return true;
+            return;
         }
 
         finishPurchase(gs, player, slot, stack, oMeta, lores, items, takeList,
-                mysql, false, null);
-        return false;
+                mysql, false, null, onDone);
+    }
+
+    private static void finishDone(Runnable onDone) {
+        if (onDone != null) onDone.run();
     }
 
     /**
@@ -687,7 +751,7 @@ public class CSUtil {
                                        ItemMeta oMeta, List<String> lores,
                                        HashMap<Integer, ItemStack> items, List<String> takeList,
                                        boolean mysql, boolean costAlreadyTaken,
-                                       Map<String, Integer> costTakes) {
+                                       Map<String, Integer> costTakes, Runnable onDone) {
         for (String take : takeList) {
             String[] buy = take.split("~");
             if (buy.length < 2) continue;
@@ -732,7 +796,11 @@ public class CSUtil {
             if (!ok) {
                 player.sendMessage(msg("NoNeed"));
                 if (costAlreadyTaken && costTakes != null) {
-                    CSCostUtil.refundCosts(player.getName(), costTakes);
+                    // Refund first, then release the shop queue so the next purchase sees
+                    // the restored balance.
+                    CSCostUtil.refundCosts(player.getName(), costTakes, onDone);
+                } else {
+                    finishDone(onDone);
                 }
                 return;
             }
@@ -816,6 +884,7 @@ public class CSUtil {
             i++;
         }
 
+        boolean persistScheduled = false;
         if (!changeMap.isEmpty()) {
             for (Map.Entry<Integer, String> change : changeMap.entrySet()) {
                 int index = change.getKey();
@@ -828,7 +897,20 @@ public class CSUtil {
             items.put(slot, stack);
             gs.setItems(items);
             if (mysql) {
-                Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> csb.updateShop(gs));
+                persistScheduled = true;
+                try {
+                    // Persist before releasing the per-shop queue so the next purchase loads
+                    // the decremented stock instead of racing this write.
+                    Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                        try {
+                            csb.updateShop(gs);
+                        } finally {
+                            finishDone(onDone);
+                        }
+                    });
+                } catch (Throwable t) {
+                    finishDone(onDone);
+                }
             } else {
                 markShopsDirty();
             }
@@ -843,6 +925,10 @@ public class CSUtil {
                 }
                 player.sendMessage(msg("MaxItem"));
             }
+        }
+
+        if (!persistScheduled) {
+            finishDone(onDone);
         }
     }
 }

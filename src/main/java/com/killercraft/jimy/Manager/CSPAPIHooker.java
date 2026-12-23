@@ -33,7 +33,7 @@ public class CSPAPIHooker extends PlaceholderExpansion {
     @Override
     public String getVersion() {
         CustomShop plugin = CustomShop.plugin;
-        return plugin == null ? "2.0.3" : plugin.getDescription().getVersion();
+        return plugin == null ? "2.0.4" : plugin.getDescription().getVersion();
     }
 
     @Override

@@ -1,4 +1,4 @@
-# CustomShop 2.0.3（Minecraft 1.21 ~ 26.4.x 适配版）
+# CustomShop 2.0.4（Minecraft 1.21 ~ 26.4.x 适配版）
 
 原始项目：https://github.com/JimySpirits/CustomShop （作者 Jimy_Spirits）
 
@@ -86,6 +86,12 @@
    - 原单命令 `/cshop` 扩展为 `help | reload | list | open <商店> [玩家] | edit <商店> | refresh | create <商店> <行数1-6> | delete <商店> | costs | cost list|create|rename|delete|clear | givecost | takecost | upload shops|playerdata`，并带 TAB 补全；
    - 控制台可用 `reload` / `open` / `givecost` / `takecost`；
    - 打开商店会校验 `customshop.open.<商店名>` 权限（无权限发送 `NoPermission` 提示）。
+13. **2.0.4 并发购买修复**
+    - MySQL 模式下同一商店的购买按队列串行处理（`shopPurchaseQueues`）：每次购买都重新读取最新商店数据，扣减库存并等待写库完成后才放行下一笔，修复多人同 tick 抢购限购/每日限购商品时的超卖问题；
+    - 修复同一商店不同槽位同时购买时的丢失更新（后写覆盖先写导致某个槽位库存未扣减）；
+    - 退款完成后才释放队列，保证下一笔购买读到已退还的余额；队列任务异常或插件关闭时也会正确释放玩家点击锁，不会卡死后续购买；
+    - 压测结果：MariaDB 模式 22/22 通过（30 人抢 5 件、30 人抢 4 次日限、双槽位并发、同玩家连点 10 次、40 并发加余额、50 并发扣余额）；本地模式 17/17 通过；回归 Paper 1.21.1 72/72、Paper 26.4.1 72/72、MySQLHarness 70/70。
+    - 已知边界：队列只保证**单个服务端进程内**的并发正确性；若多个服务端同时连接同一个 MySQL 库并售卖同一商店，仍可能在库层面发生竞争，建议同一商店只由一个服务端负责售卖。
 
 ## 三、玩法与配置规则（保持原版）
 

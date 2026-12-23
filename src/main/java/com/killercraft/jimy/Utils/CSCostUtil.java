@@ -240,18 +240,39 @@ public class CSCostUtil {
      * Runs off the main thread and updates the cache with the new balances.
      */
     public static void refundCosts(String name, Map<String, Integer> costs) {
-        if (!enableMySQL || csb == null || costs == null || costs.isEmpty()) return;
+        refundCosts(name, costs, null);
+    }
+
+    /**
+     * Same as {@link #refundCosts(String, Map)} but runs {@code onComplete} after the refund
+     * was written (used to release a serialized shop purchase queue).
+     */
+    public static void refundCosts(String name, Map<String, Integer> costs, Runnable onComplete) {
+        if (!enableMySQL || csb == null || costs == null || costs.isEmpty()) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
         HashMap<String, Integer> copy = new HashMap<>(costs);
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            HashMap<String, Integer> updated = csb.addCostsAtomic(name, copy);
-            if (updated == null) {
-                clearPlayerCache(name);
-                return;
-            }
-            for (Map.Entry<String, Integer> entry : updated.entrySet()) {
-                putCache(name, entry.getKey(), entry.getValue() == null ? 0 : entry.getValue());
-            }
-        });
+        try {
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                try {
+                    HashMap<String, Integer> updated = csb.addCostsAtomic(name, copy);
+                    if (updated == null) {
+                        clearPlayerCache(name);
+                        return;
+                    }
+                    for (Map.Entry<String, Integer> entry : updated.entrySet()) {
+                        putCache(name, entry.getKey(), entry.getValue() == null ? 0 : entry.getValue());
+                    }
+                } catch (Throwable t) {
+                    clearPlayerCache(name);
+                } finally {
+                    if (onComplete != null) onComplete.run();
+                }
+            });
+        } catch (Throwable t) {
+            if (onComplete != null) onComplete.run();
+        }
     }
 
     /**
