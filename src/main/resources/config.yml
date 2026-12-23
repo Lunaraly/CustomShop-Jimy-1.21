@@ -5,6 +5,12 @@ MySQLUsername: 'root'
 MySQLPassword: '123456'
 MySQLDatabase: 'jimys customshop'
 
+# ItemsAdder 适配
+ItemsAdder:
+  # 使用 ItemsAdder 自定义物品兑换货币的映射：'<命名空间:物品id>': <货币id>
+  # 右键该物品时按 Lore 中的 x数量（例如 x5）发放货币，没有写数量则按 1 个计算。
+  CostItems: {}
+
 Costs:
   merits: '&a功勋点数'
   biggold: '&6大金币'
@@ -17,6 +23,7 @@ Lang:
   EcoString: '&7>> &e游戏币: &b<value>'
   PointString: '&7>> &9点券: &b<value>'
   ItemString: '&7>> &c物品&7[<item>&7]: &b<value> &c个'
+  IaString: '&7>> &dItemsAdder物品&7[<item>&7]: &b<value> &c个'
   IdString: '&7>> &c货币&7[<item>&7]: &b<value> &c个'
   PermString: '&7>> &c达成条件&7[<perm>&7]！'
   CostString: '&7>> <cost>: &b<value>'

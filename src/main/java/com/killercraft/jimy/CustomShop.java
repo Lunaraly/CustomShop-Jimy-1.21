@@ -13,6 +13,7 @@ import com.killercraft.jimy.Runnables.CSMySQLRetryRunnable;
 import com.killercraft.jimy.Runnables.CSRefreshRunnable;
 import com.killercraft.jimy.Runnables.CSSaveDataRunnable;
 import com.killercraft.jimy.Utils.CSColor;
+import com.killercraft.jimy.Utils.CSItemsAdderHook;
 import com.killercraft.jimy.Utils.CSUtil;
 import net.milkbowl.vault.economy.Economy;
 import org.bukkit.Bukkit;
@@ -21,6 +22,7 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.inventory.InventoryView;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
@@ -58,6 +60,8 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
 
     public static volatile HashMap<String, String> langMap = new HashMap<>();
     public static volatile HashMap<String, String> costMap = new HashMap<>();
+    /** ItemsAdder namespaced id (lower-case) -> CustomShop cost id. */
+    public static volatile HashMap<String, String> iaCostItems = new HashMap<>();
     public static HashMap<String, HashMap<String, Integer>> playerData = new HashMap<>();
     public static HashMap<String, GuiShop> customShops = new HashMap<>();
     public static HashMap<String, Integer> refreshShops = new HashMap<>();
@@ -87,6 +91,11 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
         poiLoad = PlayerPointsHook.setup();
         if (poiLoad) {
             getLogger().info("PlayerPoints hooked");
+        }
+        if (CSItemsAdderHook.setup()) {
+            getLogger().info("ItemsAdder hooked");
+        } else if (Bukkit.getPluginManager().getPlugin("ItemsAdder") != null) {
+            getLogger().warning("ItemsAdder was found but its API could not be hooked; custom item conditions are disabled.");
         }
         saveDefaultConfig();
         update();
@@ -141,6 +150,7 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
             sender.sendMessage(CSColor.color("&9/cshop delete <商店名> &7- 删除指定商店"));
             sender.sendMessage(CSColor.color("&9/cshop givecost <玩家名> <货币id> <数量> &7- 给予指定玩家货币"));
             sender.sendMessage(CSColor.color("&9/cshop takecost <玩家名> <货币id> <数量> &7- 扣除指定玩家货币"));
+            sender.sendMessage(CSColor.color("&9/cshop giveia <玩家名> <命名空间:物品id> [数量] &7- 给予 ItemsAdder 物品"));
             sender.sendMessage(CSColor.color("&9/cshop cost list &7- 查看所有货币列表"));
             sender.sendMessage(CSColor.color("&9/cshop cost create <货币id> <显示名> &7- 创建新货币"));
             sender.sendMessage(CSColor.color("&9/cshop cost rename <货币id> <显示名> &7- 修改货币显示名"));
@@ -231,6 +241,10 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
                 if (args.length != 4) { sendHelp(sender, admin); break; }
                 if (requireAdmin(sender)) handleGiveOrTake(sender, args, false);
                 break;
+            case "giveia":
+                if (args.length < 3 || args.length > 4) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) handleGiveIa(sender, args);
+                break;
             case "upload":
                 if (args.length != 2) { sendHelp(sender, admin); break; }
                 if (requireAdmin(sender)) handleUpload(sender, args[1]);
@@ -301,6 +315,56 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
         if (message != null) sender.sendMessage(message);
     }
 
+    private void handleGiveIa(CommandSender sender, String[] args) {
+        if (!CSItemsAdderHook.isAvailable()) {
+            sender.sendMessage(CSColor.color("&c未检测到 ItemsAdder 插件，无法生成 ItemsAdder 物品"));
+            return;
+        }
+        Player target;
+        if (sender instanceof Player self && (args[1].equalsIgnoreCase(self.getName()) || args[1].equals("@s"))) {
+            target = self;
+        } else {
+            target = Bukkit.getPlayer(args[1]);
+        }
+        if (target == null) {
+            sender.sendMessage(CSColor.color("&c玩家不在线: " + args[1]));
+            return;
+        }
+        int amount = 1;
+        if (args.length == 4) {
+            try {
+                amount = Integer.parseInt(args[3]);
+            } catch (NumberFormatException e) {
+                sender.sendMessage(CSColor.color("&c数量必须是整数"));
+                return;
+            }
+            if (amount <= 0 || amount > 2304) {
+                sender.sendMessage(CSColor.color("&c数量必须是 1-2304 之间的正整数"));
+                return;
+            }
+        }
+        String id = args[2];
+        ItemStack stack = CSItemsAdderHook.getItemStack(id);
+        if (stack == null) {
+            sender.sendMessage(CSColor.color("&c未找到 ItemsAdder 物品: " + id));
+            return;
+        }
+        int maxStack = Math.max(1, stack.getMaxStackSize());
+        int remaining = amount;
+        while (remaining > 0) {
+            int give = Math.min(maxStack, remaining);
+            ItemStack copy = stack.clone();
+            copy.setAmount(give);
+            HashMap<Integer, ItemStack> left = target.getInventory().addItem(copy);
+            for (ItemStack drop : left.values()) {
+                target.getWorld().dropItem(target.getLocation(), drop);
+            }
+            remaining -= give;
+        }
+        sender.sendMessage(CSColor.color("&a已给予 " + target.getName() + " " + amount
+                + " 个 ItemsAdder 物品 " + id));
+    }
+
     private void handleUpload(CommandSender sender, String type) {
         if (!type.equalsIgnoreCase("shops") && !type.equalsIgnoreCase("playerdata")) {
             sender.sendMessage(CSColor.color("&c用法: /cshop upload shops|playerdata"));
@@ -365,6 +429,7 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
                 base.add("delete");
                 base.add("givecost");
                 base.add("takecost");
+                base.add("giveia");
                 base.add("upload");
                 base.add("cost");
             }
@@ -389,7 +454,7 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
                 } else if (sub.equals("upload")) {
                     base.add("shops");
                     base.add("playerdata");
-                } else if (sub.equals("givecost") || sub.equals("takecost")) {
+                } else if (sub.equals("givecost") || sub.equals("takecost") || sub.equals("giveia")) {
                     for (Player online : Bukkit.getOnlinePlayers()) base.add(online.getName());
                 }
             }

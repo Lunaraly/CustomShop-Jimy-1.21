@@ -1,4 +1,4 @@
-# CustomShop 2.0.5（Minecraft 1.21 ~ 26.4.x 适配版）
+# CustomShop 2.1.0（Minecraft 1.21 ~ 26.4.x 适配版）
 
 原始项目：https://github.com/JimySpirits/CustomShop （作者 Jimy_Spirits）
 
@@ -12,7 +12,7 @@
 | Java | 1.21.x 需要 Java 21；Paper 26.x 需要服务端自身要求的 Java 25 |
 | 编译 | JDK 21（`mvn package`，`--release 21`） |
 | 硬依赖 | Vault（经济插件） |
-| 软依赖 | PlayerPoints（点券，可选）、PlaceholderAPI（可选） |
+| 软依赖 | PlayerPoints（点券，可选）、PlaceholderAPI（可选）、ItemsAdder（自定义物品，可选） |
 
 已移除对 **ProtocolLib** 的依赖（原版用其序列化物品，1.21+ 已不兼容），也不再在编译期依赖 PlayerPoints 的 jar，改为反射调用。
 
@@ -83,7 +83,7 @@
     - `costs` 刷新间隔调整为 3 秒（在线玩家余额仍每 15 秒刷新）；PAPI 扩展版本号改为读取插件实际版本；
     - 货币物品使用：优先匹配最长货币名，按触发时的快捷栏槽位扣除，避免切槽位白嫖。
 12. **命令增强与补全**
-   - 原单命令 `/cshop` 扩展为 `help | reload | list | open <商店> [玩家] | edit <商店> | refresh | create <商店> <行数1-6> | delete <商店> | costs | cost list|create|rename|delete|clear | givecost | takecost | upload shops|playerdata`，并带 TAB 补全；
+   - 原单命令 `/cshop` 扩展为 `help | reload | list | open <商店> [玩家] | edit <商店> | refresh | create <商店> <行数1-6> | delete <商店> | costs | cost list|create|rename|delete|clear | givecost | takecost | giveia | upload shops|playerdata`，并带 TAB 补全；
    - 控制台可用 `reload` / `open` / `givecost` / `takecost`；
    - 打开商店会校验 `customshop.open.<商店名>` 权限（无权限发送 `NoPermission` 提示）。
 13. **2.0.4 并发购买修复**
@@ -97,15 +97,29 @@
     - 打开商店与命令刷新也进入同一商店操作队列，避免与并发购买互相覆盖库存；
     - 购买任务完成回调增加幂等保护，异常路径不会重复放行队列；
     - 压测更新：MariaDB 27/27 通过（新增每日刷新持久化与命令刷新持久化用例）、本地模式 24/24 通过；回归 Paper 1.21.1 72/72、Paper 26.4.1 72/72、MySQLHarness 70/70。
+15. **2.1.0 ItemsAdder 适配**
+    - 软依赖 ItemsAdder，通过反射调用 `dev.lone.itemsadder.api.CustomStack`（`getInstance` / `byItemStack` / `getItemStack` / `getNamespacedID`），未安装 ItemsAdder 时完全不受影响；
+    - 自定义物品通过 `itemsadder:item` PDC 标记识别，`byItemStack` 作为兜底；商店物品的保存/加载/编辑界面/发放全程保留 ItemsAdder 的 PDC 与自定义数据（使用 Paper 字节序列化）；
+    - 新增购买条件 `b~ia~<命名空间:物品id>~<数量>`，按 ItemsAdder 物品 ID 检查并扣除玩家背包中的对应物品；`b~id~<命名空间:物品id>~<data>~<数量>` 也会自动识别为 ItemsAdder 物品；
+    - 原版材质条件 `b~id~PAPER~...` 与显示名条件 `b~item~...` 会排除 ItemsAdder 自定义物品，避免用自定义纸冒充普通纸或按显示名误判；
+    - 新增货币兑换映射 `ItemsAdder.CostItems`：配置 `'命名空间:物品id': 货币id` 后，右键该物品按 Lore 中的 `x数量`（如 `x5`）发放对应货币并消耗 1 个物品（无数量标记时按 1 计算）；
+    - 新增管理员命令 `/cshop giveia <玩家名> <命名空间:物品id> [数量]`，支持 `@s` / 自己名字给自己发放，数量 1-2304 自动拆分堆叠；
+    - 新增 `Lang.IaString` 显示文本（旧配置缺失时自动使用默认值）；
+    - 测试：ItemsAdder 测试插件模拟环境下，Paper 1.21.1 34/34、Paper 26.4.1 34/34、MariaDB MySQL 模式 35/35；回归 Paper 1.21.1 74/74、Paper 26.4.1 74/74、MySQLHarness 70/70（含未安装 ItemsAdder 时的降级用例）。
 
 ## 三、玩法与配置规则（保持原版）
 
 - 商店存于 `shops.yml`：`<商店名>.Line` 为行数（1-6），`<商店名>.Items.<槽位>` 为序列化物品。
 - 物品 Lore 规则前缀：
-  - `b~` 购买条件：`eco` 游戏币、`point` 点券、`item` 物品、`cost` 自定义货币、`id` 旧数字 ID 物品、`perm` 权限节点、`none` 无条件；
+  - `b~` 购买条件：`eco` 游戏币、`point` 点券、`item` 物品（按显示名）、`ia` ItemsAdder 物品（`b~ia~<命名空间:物品id>~<数量>`）、`cost` 自定义货币、`id` 原版材质/旧数字 ID 物品（第三段写成 `命名空间:物品id` 时自动按 ItemsAdder 物品处理）、`perm` 权限节点、`none` 无条件；
   - `m~` 商品描述文本；
   - `s~` 购买效果/限制：`close` 关闭界面、`open` 打开另一商店、`limit` 总库存、`daylimit` 每日限购、`cmd` 执行命令（`<player>` 替换为玩家名）、`take` 消耗条件但不发货。
 - `config.yml` 中 `Costs` 定义自定义货币，`Lang` 定义全部提示文本；`daytime` / `randomtime` 用于定时时间段展示商品。
+- ItemsAdder 适配：
+  - 商店商品本身可以直接使用 ItemsAdder 自定义物品（在编辑界面放入即可，PDC 会随物品一起保存与发放）；
+  - 购买条件 `b~ia~<命名空间:物品id>~<数量>`，例如 `b~ia~iasurvival:ruby~3`；
+  - 货币兑换：在 `config.yml` 的 `ItemsAdder.CostItems` 下配置 `'命名空间:物品id': 货币id`，右键该物品按 Lore 中的 `x数量` 发放货币；
+  - 管理命令：`/cshop giveia <玩家名> <命名空间:物品id> [数量]`。
 - PlaceholderAPI 扩展：`%cshop_cost_<货币id>_name%`、`%cshop_cost_<货币id>_bal%`。
 - 公开 API（`CustomShopAPI`）：`giveCost / takeCost / delCost / checkCost / createCost / renameCost / deleteCost / clearCost / getCostName / getCostId`。
 

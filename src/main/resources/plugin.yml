@@ -1,5 +1,5 @@
 name: CustomShop
-version: 2.0.5
+version: 2.1.0
 main: com.killercraft.jimy.CustomShop
 api-version: '1.21'
 author: Jimy_Spirits
@@ -9,6 +9,7 @@ depend:
 softdepend:
   - PlayerPoints
   - PlaceholderAPI
+  - ItemsAdder
 commands:
   cshop:
     description: CustomShop main command

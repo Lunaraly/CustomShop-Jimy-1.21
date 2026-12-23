@@ -1,6 +1,7 @@
 package com.killercraft.jimy.Listeners;
 
 import com.killercraft.jimy.Utils.CSColor;
+import com.killercraft.jimy.Utils.CSItemsAdderHook;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -12,11 +13,14 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
 
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static com.killercraft.jimy.CustomShop.costMap;
+import static com.killercraft.jimy.CustomShop.iaCostItems;
 import static com.killercraft.jimy.CustomShop.langMap;
 import static com.killercraft.jimy.Utils.CSCostUtil.giveCost;
 
@@ -33,7 +37,29 @@ public class CSItemUseListener implements Listener {
         ItemStack stack = inv.getItemInMainHand();
         if (stack == null || stack.getType() == Material.AIR || !stack.hasItemMeta()) return;
         ItemMeta meta = stack.getItemMeta();
-        if (meta == null || !meta.hasLore()) return;
+        if (meta == null) return;
+
+        // ItemsAdder custom items can be mapped to a currency in config.yml:
+        //   ItemsAdder:
+        //     CostItems:
+        //       'namespace:item': merits
+        String customId = CSItemsAdderHook.getCustomId(stack);
+        if (customId != null) {
+            String mappedCost = iaCostItems.get(customId.toLowerCase(Locale.ROOT));
+            if (mappedCost != null) {
+                int amount = parseIaAmount(meta.hasLore() ? meta.getLore() : null);
+                if (amount > 0) {
+                    event.setCancelled(true);
+                    int heldSlot = player.getInventory().getHeldItemSlot();
+                    String msg = giveCost(player.getName(), mappedCost, amount,
+                            () -> consumeIa(player, customId, heldSlot));
+                    if (msg != null) player.sendMessage(msg);
+                    return;
+                }
+            }
+        }
+
+        if (!meta.hasLore()) return;
         String costLore = langMap.getOrDefault("CostLore", "");
         if (costLore.isEmpty()) return;
         for (String lore : meta.getLore()) {
@@ -72,6 +98,36 @@ public class CSItemUseListener implements Listener {
                 if (msg != null) player.sendMessage(msg);
             }
             break;
+        }
+    }
+
+    private int parseIaAmount(List<String> lores) {
+        if (lores != null) {
+            for (String lore : lores) {
+                if (lore == null) continue;
+                Matcher matcher = AMOUNT_PATTERN.matcher(CSColor.stripColor(lore));
+                if (matcher.find()) {
+                    try {
+                        int value = Integer.parseInt(matcher.group(1));
+                        if (value > 0) return value;
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        return 1;
+    }
+
+    private void consumeIa(Player player, String customId, int slot) {
+        PlayerInventory inv = player.getInventory();
+        ItemStack hand = inv.getItem(slot);
+        if (!CSItemsAdderHook.matches(hand, customId)) return;
+        int amount = hand.getAmount();
+        if (amount > 1) {
+            hand.setAmount(amount - 1);
+            inv.setItem(slot, hand);
+        } else {
+            inv.setItem(slot, null);
         }
     }
 

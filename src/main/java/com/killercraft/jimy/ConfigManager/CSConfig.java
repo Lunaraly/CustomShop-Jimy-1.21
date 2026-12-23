@@ -46,8 +46,22 @@ public class CSConfig {
                 }
             }
         }
+        ConfigurationSection iaCosts = config.getConfigurationSection("ItemsAdder.CostItems");
+        HashMap<String, String> newIaCostItems = new HashMap<>();
+        if (iaCosts != null) {
+            for (String temp : iaCosts.getKeys(false)) {
+                String costId = iaCosts.getString(temp);
+                if (costId != null && !costId.trim().isEmpty()) {
+                    newIaCostItems.put(temp.toLowerCase(java.util.Locale.ROOT), costId.trim());
+                }
+            }
+        }
+        if (!newLangMap.containsKey("IaString")) {
+            newLangMap.put("IaString", CSColor.color("&7>> &dItemsAdder物品&7[<item>&7]: &b<value> &c个"));
+        }
         langMap = newLangMap;
         costMap = newCostMap;
+        iaCostItems = newIaCostItems;
         day = currentDay();
 
         enableMySQL = false;

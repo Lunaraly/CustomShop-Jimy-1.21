@@ -691,6 +691,12 @@ public class CSUtil {
                         takeList.add(lore);
                         break;
                     }
+                    case "ia": {
+                        int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
+                        isBuy = need > 0 && checkIaNeed(buy[2], need, player);
+                        takeList.add(lore);
+                        break;
+                    }
                     case "cost": {
                         int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
                         if (need > 0) {
@@ -706,7 +712,10 @@ public class CSUtil {
                     }
                     case "id": {
                         int need = buy.length > 4 ? parsePositiveInt(buy[4]) : -1;
-                        isBuy = need > 0 && checkIdNeed(buy[2], need, player);
+                        String spec = buy[2];
+                        isBuy = need > 0 && (CSItemsAdderHook.looksLikeId(spec)
+                                ? checkIaNeed(spec, need, player)
+                                : checkIdNeed(spec, need, player));
                         takeList.add(lore);
                         break;
                     }
@@ -813,6 +822,11 @@ public class CSUtil {
                         if (need > 0) takeItemNeed(buy[2], need, player); else ok = false;
                         break;
                     }
+                    case "ia": {
+                        int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
+                        ok = need > 0 && takeIaNeed(buy[2], need, player);
+                        break;
+                    }
                     case "cost": {
                         if (costAlreadyTaken) {
                             ok = true;
@@ -824,7 +838,16 @@ public class CSUtil {
                     }
                     case "id": {
                         int need = buy.length > 4 ? parsePositiveInt(buy[4]) : -1;
-                        if (need > 0) takeIdNeed(buy[2], need, player); else ok = false;
+                        String spec = buy[2];
+                        if (need > 0) {
+                            if (CSItemsAdderHook.looksLikeId(spec)) {
+                                ok = takeIaNeed(spec, need, player);
+                            } else {
+                                takeIdNeed(spec, need, player);
+                            }
+                        } else {
+                            ok = false;
+                        }
                         break;
                     }
                     default:

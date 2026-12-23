@@ -224,9 +224,17 @@ public class GuiShop {
                 } else if (type.equalsIgnoreCase("item") && loreSplit.length > 3) {
                     buyLore = langMap.getOrDefault("ItemString", "")
                             .replace("<item>", loreSplit[2]).replace("<value>", loreSplit[3]);
+                } else if (type.equalsIgnoreCase("ia") && loreSplit.length > 3) {
+                    buyLore = langMap.getOrDefault("IaString", "")
+                            .replace("<item>", loreSplit[2]).replace("<value>", loreSplit[3]);
                 } else if (type.equalsIgnoreCase("id") && loreSplit.length > 4) {
-                    buyLore = langMap.getOrDefault("IdString", "")
-                            .replace("<item>", loreSplit[3]).replace("<value>", loreSplit[4]);
+                    if (com.killercraft.jimy.Utils.CSItemsAdderHook.looksLikeId(loreSplit[2])) {
+                        buyLore = langMap.getOrDefault("IaString", "")
+                                .replace("<item>", loreSplit[2]).replace("<value>", loreSplit[4]);
+                    } else {
+                        buyLore = langMap.getOrDefault("IdString", "")
+                                .replace("<item>", loreSplit[3]).replace("<value>", loreSplit[4]);
+                    }
                 } else if (type.equalsIgnoreCase("none")) {
                     buyLore = langMap.getOrDefault("NoneString", "");
                 } else if (type.equalsIgnoreCase("perm") && loreSplit.length > 2) {
