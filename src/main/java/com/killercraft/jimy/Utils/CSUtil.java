@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.killercraft.jimy.ConfigManager.CSConfig.update;
 import static com.killercraft.jimy.ConfigManager.CSDataUtil.*;
@@ -145,31 +146,51 @@ public class CSUtil {
                 player.sendMessage(msg("NoShop"));
             }
         } else {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                HashMap<String, GuiShop> cshops = getShops();
-                boolean refresh = false;
-                Integer shopDay = csb.selectRefresh(shopName);
-                // A failed query (null) must not be treated as a new day: that would reset limits.
-                if (shopDay != null && day != shopDay) {
-                    refresh = true;
-                    if (shopDay == -1) csb.deleteRefresh(shopName);
-                    csb.insertRefresh(shopName, day);
+            enqueueShopPurchase(shopName, () -> processOpenShop(player, shopName));
+        }
+    }
+
+    /**
+     * Loads a shop, applies the daily reset when needed and persists the reset limits before
+     * the shop is shown. Runs inside the per-shop queue so it cannot race a purchase.
+     */
+    private static void processOpenShop(Player player, String shopName) {
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            GuiShop gs;
+            try {
+                gs = csb.selectShop(shopName);
+                if (gs != null) {
+                    Integer shopDay = csb.selectRefresh(shopName);
+                    // A failed query (null) must not be treated as a new day: that would reset limits.
+                    if (shopDay != null && day != shopDay) {
+                        if (shopDay == -1) csb.deleteRefresh(shopName);
+                        csb.insertRefresh(shopName, day);
+                        gs.refresh();
+                        csb.updateShop(gs);
+                    }
                 }
-                boolean finalRefresh = refresh;
+            } catch (Throwable t) {
+                plugin.getLogger().warning("Loading shop data failed: " + t);
+                gs = null;
+            }
+            final GuiShop loaded = gs;
+            try {
                 Bukkit.getScheduler().runTask(plugin, () -> {
-                    if (cshops.containsKey(shopName)) {
-                        GuiShop gs = cshops.get(shopName);
-                        if (finalRefresh) {
-                            gs.refresh();
+                    try {
+                        if (loaded == null) {
+                            player.sendMessage(msg("NoShop"));
+                        } else {
+                            loaded.refreshItems();
+                            loaded.openShop(player);
                         }
-                        gs.refreshItems();
-                        gs.openShop(player);
-                    } else {
-                        player.sendMessage(msg("NoShop"));
+                    } finally {
+                        completeShopPurchase(shopName);
                     }
                 });
-            });
-        }
+            } catch (Throwable t) {
+                completeShopPurchase(shopName);
+            }
+        });
     }
 
     public static void openEditInv(Player player, String rawShopName) {
@@ -224,30 +245,46 @@ public class CSUtil {
                 sender.sendMessage(msg("NoShop"));
             }
         } else {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                HashMap<String, GuiShop> cshops = getShops();
-                boolean refresh = false;
-                Integer shopDay = csb.selectRefresh(shopName);
-                if (shopDay != null && day != shopDay) {
-                    refresh = true;
-                    if (shopDay == -1) csb.deleteRefresh(shopName);
-                    csb.insertRefresh(shopName, day);
+            enqueueShopPurchase(shopName, () -> processRefreshShop(sender, shopName));
+        }
+    }
+
+    private static void processRefreshShop(CommandSender sender, String shopName) {
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            GuiShop gs;
+            try {
+                gs = csb.selectShop(shopName);
+                if (gs != null) {
+                    Integer shopDay = csb.selectRefresh(shopName);
+                    if (shopDay != null && day != shopDay) {
+                        if (shopDay == -1) csb.deleteRefresh(shopName);
+                        csb.insertRefresh(shopName, day);
+                        gs.refresh();
+                        csb.updateShop(gs);
+                    }
                 }
-                boolean finalRefresh = refresh;
+            } catch (Throwable t) {
+                plugin.getLogger().warning("Refreshing shop data failed: " + t);
+                gs = null;
+            }
+            final GuiShop loaded = gs;
+            try {
                 Bukkit.getScheduler().runTask(plugin, () -> {
-                    if (cshops.containsKey(shopName)) {
-                        GuiShop gs = cshops.get(shopName);
-                        if (finalRefresh) {
-                            gs.refresh();
+                    try {
+                        if (loaded == null) {
+                            sender.sendMessage(msg("NoShop"));
+                        } else {
+                            loaded.refreshItems();
+                            sender.sendMessage(msg("ShopRefresh"));
                         }
-                        gs.refreshItems();
-                        sender.sendMessage(msg("ShopRefresh"));
-                    } else {
-                        sender.sendMessage(msg("NoShop"));
+                    } finally {
+                        completeShopPurchase(shopName);
                     }
                 });
-            });
-        }
+            } catch (Throwable t) {
+                completeShopPurchase(shopName);
+            }
+        });
     }
 
     public static void createShop(CommandSender sender, String[] args) {
@@ -556,9 +593,12 @@ public class CSUtil {
             final HashMap<String, Integer> balances = loadedBalances;
             try {
                 Bukkit.getScheduler().runTask(plugin, () -> {
+                    AtomicBoolean finished = new AtomicBoolean(false);
                     Runnable done = () -> {
-                        clickingPlayers.remove(player.getUniqueId());
-                        completeShopPurchase(shopName);
+                        if (finished.compareAndSet(false, true)) {
+                            clickingPlayers.remove(player.getUniqueId());
+                            completeShopPurchase(shopName);
+                        }
                     };
                     if (gs == null) {
                         player.sendMessage(msg("NoShop"));
