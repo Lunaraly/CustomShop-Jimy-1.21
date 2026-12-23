@@ -123,6 +123,8 @@
 - PlaceholderAPI 扩展：`%cshop_cost_<货币id>_name%`、`%cshop_cost_<货币id>_bal%`。
 - 公开 API（`CustomShopAPI`）：`giveCost / takeCost / delCost / checkCost / createCost / renameCost / deleteCost / clearCost / getCostName / getCostId`。
 
+完整命令、权限节点、Lore 规则与示例见 [COMMANDS.md](COMMANDS.md)。
+
 ## 四、构建
 
 ```bash
