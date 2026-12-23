@@ -197,7 +197,7 @@ public class CSDataUtil {
      * Writes to a temp file and atomically replaces the target, so a crash or power loss
      * mid-write cannot leave a truncated YAML file behind.
      */
-    private static void saveAtomic(FileConfiguration config, File file) throws IOException {
+    public static void saveAtomic(FileConfiguration config, File file) throws IOException {
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
         File tmp = new File(parent, file.getName() + ".tmp");

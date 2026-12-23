@@ -15,6 +15,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -138,8 +139,9 @@ public class CSUtil {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 HashMap<String, GuiShop> cshops = getShops();
                 boolean refresh = false;
-                int shopDay = csb.selectRefresh(shopName);
-                if (day != shopDay) {
+                Integer shopDay = csb.selectRefresh(shopName);
+                // A failed query (null) must not be treated as a new day: that would reset limits.
+                if (shopDay != null && day != shopDay) {
                     refresh = true;
                     if (shopDay == -1) csb.deleteRefresh(shopName);
                     csb.insertRefresh(shopName, day);
@@ -216,8 +218,8 @@ public class CSUtil {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 HashMap<String, GuiShop> cshops = getShops();
                 boolean refresh = false;
-                int shopDay = csb.selectRefresh(shopName);
-                if (day != shopDay) {
+                Integer shopDay = csb.selectRefresh(shopName);
+                if (shopDay != null && day != shopDay) {
                     refresh = true;
                     if (shopDay == -1) csb.deleteRefresh(shopName);
                     csb.insertRefresh(shopName, day);
@@ -455,6 +457,16 @@ public class CSUtil {
                 saveShops();
             }
         } else {
+            if (!plugin.isEnabled()) {
+                // onDisable closes open EDIT views after the plugin was flagged disabled;
+                // scheduling an async task there would throw, so persist synchronously.
+                GuiShop gs = csb.selectShop(shopName);
+                if (gs != null) {
+                    gs.setItems(items);
+                    csb.updateShop(gs);
+                }
+                return;
+            }
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 GuiShop gs = csb.selectShop(shopName);
                 if (gs != null) {
@@ -481,23 +493,35 @@ public class CSUtil {
             }
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                GuiShop gs = csb.selectShop(shopName);
-                if (gs == null) {
-                    Bukkit.getScheduler().runTask(plugin, () -> {
+                GuiShop loadedShop;
+                HashMap<String, Integer> loadedBalances;
+                try {
+                    loadedShop = csb.selectShop(shopName);
+                    // Preload balances off the main thread so the purchase pre-check does not
+                    // issue a synchronous JDBC query while handling the click.
+                    loadedBalances = loadedShop == null ? null : csb.loadPlayerData(player.getName());
+                } catch (Throwable t) {
+                    plugin.getLogger().warning("Loading shop data failed: " + t);
+                    loadedShop = null;
+                    loadedBalances = null;
+                }
+                final GuiShop gs = loadedShop;
+                final HashMap<String, Integer> balances = loadedBalances;
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (gs == null) {
                         player.sendMessage(msg("NoShop"));
                         clickingPlayers.remove(player.getUniqueId());
-                    });
-                    return;
-                }
-                // Preload balances off the main thread so the purchase pre-check does not
-                // issue a synchronous JDBC query while handling the click.
-                HashMap<String, Integer> balances = csb.loadPlayerData(player.getName());
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    try {
-                        handleClick(gs, player, slot, true, balances);
-                    } finally {
-                        clickingPlayers.remove(player.getUniqueId());
+                        return;
                     }
+                    boolean pendingAsync;
+                    try {
+                        pendingAsync = handleClick(gs, player, slot, true, balances);
+                    } catch (Throwable t) {
+                        plugin.getLogger().warning("Handling purchase failed: " + t);
+                        pendingAsync = false;
+                    }
+                    // When a cost deduction is scheduled, its callback releases the lock.
+                    if (!pendingAsync) clickingPlayers.remove(player.getUniqueId());
                 });
             });
         }
@@ -512,16 +536,21 @@ public class CSUtil {
         }
     }
 
-    private static void handleClick(GuiShop gs, Player player, int slot, boolean mysql,
-                                    Map<String, Integer> costBalances) {
+    /**
+     * Runs the purchase pre-check on the main thread. In MySQL mode, custom-currency
+     * deductions are executed off the main thread; in that case this returns true and the
+     * caller must not release {@link #clickingPlayers} until the async callback finishes.
+     */
+    private static boolean handleClick(GuiShop gs, Player player, int slot, boolean mysql,
+                                       Map<String, Integer> costBalances) {
         HashMap<Integer, ItemStack> items = gs.getItems();
-        if (!items.containsKey(slot)) return;
+        if (!items.containsKey(slot)) return false;
         ItemStack stack = items.get(slot);
-        if (stack == null || !stack.hasItemMeta()) return;
+        if (stack == null || !stack.hasItemMeta()) return false;
         ItemMeta oMeta = stack.getItemMeta();
-        if (oMeta == null) return;
+        if (oMeta == null) return false;
         List<String> lores = oMeta.getLore();
-        if (lores == null) return;
+        if (lores == null) return false;
 
         // Reject sold-out items before charging the player.
         for (String lore : lores) {
@@ -531,12 +560,12 @@ public class CSUtil {
                 if (s.length > 2 && s[1].equalsIgnoreCase("limit")
                         && Integer.parseInt(s[2].trim()) <= 0) {
                     player.sendMessage(msg("NoStock"));
-                    return;
+                    return false;
                 }
                 if (s.length > 3 && s[1].equalsIgnoreCase("daylimit")
                         && Integer.parseInt(s[3].trim()) <= 0) {
                     player.sendMessage(msg("NoStock"));
-                    return;
+                    return false;
                 }
             } catch (NumberFormatException ignored) {
             }
@@ -604,9 +633,61 @@ public class CSUtil {
         }
         if (!isBuy) {
             player.sendMessage(msg("NoNeed"));
-            return;
+            return false;
         }
 
+        LinkedHashMap<String, Integer> costTakes = new LinkedHashMap<>();
+        for (String take : takeList) {
+            String[] buy = take.split("~");
+            if (buy.length > 3 && buy[1].equalsIgnoreCase("cost")) {
+                int need = parsePositiveInt(buy[3]);
+                if (need > 0) costTakes.merge(buy[2], need, Integer::sum);
+            }
+        }
+
+        if (mysql && !costTakes.isEmpty()) {
+            // Deduct custom currencies on an async thread in one transaction, then come back
+            // to the main thread to charge the remaining requirements and deliver the item.
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                boolean deducted;
+                try {
+                    deducted = csb.takeCostsAtomic(player.getName(), costTakes);
+                    if (deducted) CSCostUtil.decrementCaches(player.getName(), costTakes);
+                } catch (Throwable t) {
+                    plugin.getLogger().warning("Atomic cost deduction failed: " + t);
+                    deducted = false;
+                }
+                final boolean ok = deducted;
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    try {
+                        if (!ok) {
+                            player.sendMessage(msg("NoNeed"));
+                            return;
+                        }
+                        finishPurchase(gs, player, slot, stack, oMeta, lores, items, takeList,
+                                true, true, costTakes);
+                    } finally {
+                        clickingPlayers.remove(player.getUniqueId());
+                    }
+                });
+            });
+            return true;
+        }
+
+        finishPurchase(gs, player, slot, stack, oMeta, lores, items, takeList,
+                mysql, false, null);
+        return false;
+    }
+
+    /**
+     * Charges the remaining requirements and delivers the purchased item. In MySQL mode the
+     * custom-currency part was already deducted atomically before this method is called.
+     */
+    private static void finishPurchase(GuiShop gs, Player player, int slot, ItemStack stack,
+                                       ItemMeta oMeta, List<String> lores,
+                                       HashMap<Integer, ItemStack> items, List<String> takeList,
+                                       boolean mysql, boolean costAlreadyTaken,
+                                       Map<String, Integer> costTakes) {
         for (String take : takeList) {
             String[] buy = take.split("~");
             if (buy.length < 2) continue;
@@ -629,9 +710,11 @@ public class CSUtil {
                         break;
                     }
                     case "cost": {
+                        if (costAlreadyTaken) {
+                            ok = true;
+                            break;
+                        }
                         int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
-                        // CSCostUtil.takeCost performs an atomic UPDATE (plus cache update) in
-                        // MySQL mode, so a single round trip remains on the main thread.
                         ok = need > 0 && CSCostUtil.takeCost(player.getName(), buy[2], need);
                         break;
                     }
@@ -648,6 +731,9 @@ public class CSUtil {
             }
             if (!ok) {
                 player.sendMessage(msg("NoNeed"));
+                if (costAlreadyTaken && costTakes != null) {
+                    CSCostUtil.refundCosts(player.getName(), costTakes);
+                }
                 return;
             }
         }
@@ -703,7 +789,10 @@ public class CSUtil {
                                     player.sendMessage(msg("NoStock"));
                                     take = true;
                                 } else {
-                                    changeMap.put(i, "s~daylimit~" + setting[2] + "~" + (limit - 1));
+                                    // Keep the original maximum as the 5th field so the daily
+                                    // reset can restore it instead of the time window.
+                                    String max = setting.length > 4 ? setting[4] : setting[3];
+                                    changeMap.put(i, "s~daylimit~" + setting[2] + "~" + (limit - 1) + "~" + max);
                                 }
                                 break;
                             }

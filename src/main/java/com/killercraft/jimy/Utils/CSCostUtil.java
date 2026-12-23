@@ -2,9 +2,12 @@ package com.killercraft.jimy.Utils;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static com.killercraft.jimy.ConfigManager.CSDataUtil.markPlayerDataDirty;
@@ -24,6 +27,8 @@ public class CSCostUtil {
      */
     private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Integer>> mysqlCache =
             new ConcurrentHashMap<>();
+    /** Players whose cache load is already scheduled, to avoid duplicate async queries. */
+    private static final Set<String> loadingPlayers = ConcurrentHashMap.newKeySet();
 
     public static String giveCost(String name, String costId, int i) {
         return giveCost(name, costId, i, null);
@@ -33,12 +38,13 @@ public class CSCostUtil {
         if (i <= 0) return langMap.getOrDefault("CostLose", "");
         if (enableMySQL) {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                HashMap<String, Integer> costs = csb.selectPlayerData(name);
                 HashMap<String, String> nowCosts = csb.getCosts();
                 if (nowCosts.containsKey(costId)) {
-                    int old = costs.getOrDefault(costId, 0);
-                    int newBalance = old + i;
-                    csb.updatePlayerCost(name, costId, newBalance);
+                    Integer newBalance = csb.addCostAtomic(name, costId, i);
+                    if (newBalance == null) {
+                        sendToPlayer(name, langMap.getOrDefault("CostLose", ""));
+                        return;
+                    }
                     putCache(name, costId, newBalance);
                     sendToPlayer(name, langMap.getOrDefault("AddCost", "")
                             .replace("<cost>", nowCosts.get(costId))
@@ -72,8 +78,9 @@ public class CSCostUtil {
     public static boolean takeCost(String name, String costId, int i) {
         if (i <= 0) return false;
         if (enableMySQL) {
-            if (csb.takeCostAtomic(name, costId, i)) {
-                decrementCache(name, costId, i);
+            Integer left = csb.takeCostAtomic(name, costId, i);
+            if (left != null) {
+                putCache(name, costId, left);
                 return true;
             }
             return false;
@@ -97,17 +104,18 @@ public class CSCostUtil {
         if (i <= 0) return langMap.getOrDefault("CostLose", "");
         if (enableMySQL) {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                HashMap<String, Integer> costs = csb.selectPlayerData(name);
                 HashMap<String, String> nowCosts = csb.getCosts();
                 String msg;
                 if (nowCosts.containsKey(costId)) {
-                    int old = costs.getOrDefault(costId, 0);
-                    int left = Math.max(0, old - i);
-                    csb.updatePlayerCost(name, costId, left);
-                    putCache(name, costId, left);
-                    msg = langMap.getOrDefault("DelCost", "")
-                            .replace("<cost>", nowCosts.get(costId))
-                            .replace("<value>", String.valueOf(left));
+                    Integer left = csb.addCostAtomic(name, costId, -i);
+                    if (left == null) {
+                        msg = langMap.getOrDefault("CostLose", "");
+                    } else {
+                        putCache(name, costId, left);
+                        msg = langMap.getOrDefault("DelCost", "")
+                                .replace("<cost>", nowCosts.get(costId))
+                                .replace("<value>", String.valueOf(left));
+                    }
                 } else {
                     msg = langMap.getOrDefault("CostLose", "");
                 }
@@ -137,12 +145,34 @@ public class CSCostUtil {
         if (enableMySQL) {
             ConcurrentHashMap<String, Integer> cached = mysqlCache.get(name);
             if (cached == null) {
+                // Never block the main thread on JDBC: return 0 for now and load in the
+                // background, so placeholders catch up as soon as the query completes.
+                if (Bukkit.isPrimaryThread()) {
+                    scheduleCacheLoad(name);
+                    return 0;
+                }
                 cached = loadIntoCache(name);
             }
             return cached == null ? 0 : cached.getOrDefault(costId, 0);
         }
         HashMap<String, Integer> pCosts = playerData.get(name);
         return pCosts == null ? 0 : pCosts.getOrDefault(costId, 0);
+    }
+
+    private static void scheduleCacheLoad(String name) {
+        if (!enableMySQL || csb == null || plugin == null || !plugin.isEnabled()) return;
+        if (!loadingPlayers.add(name)) return;
+        try {
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                try {
+                    loadIntoCache(name);
+                } finally {
+                    loadingPlayers.remove(name);
+                }
+            });
+        } catch (IllegalPluginAccessException e) {
+            loadingPlayers.remove(name);
+        }
     }
 
     /**
@@ -190,6 +220,37 @@ public class CSCostUtil {
         map.computeIfPresent(costId, (k, value) -> {
             int left = value - amount;
             return left > 0 ? left : null;
+        });
+    }
+
+    /**
+     * Applies a successful multi-cost deduction to the cache. Called from async threads.
+     */
+    public static void decrementCaches(String name, Map<String, Integer> costs) {
+        if (costs == null || costs.isEmpty()) return;
+        for (Map.Entry<String, Integer> entry : costs.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                decrementCache(name, entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    /**
+     * Refunds a multi-cost deduction that was taken before a later requirement failed.
+     * Runs off the main thread and updates the cache with the new balances.
+     */
+    public static void refundCosts(String name, Map<String, Integer> costs) {
+        if (!enableMySQL || csb == null || costs == null || costs.isEmpty()) return;
+        HashMap<String, Integer> copy = new HashMap<>(costs);
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            HashMap<String, Integer> updated = csb.addCostsAtomic(name, copy);
+            if (updated == null) {
+                clearPlayerCache(name);
+                return;
+            }
+            for (Map.Entry<String, Integer> entry : updated.entrySet()) {
+                putCache(name, entry.getKey(), entry.getValue() == null ? 0 : entry.getValue());
+            }
         });
     }
 

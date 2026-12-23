@@ -12,6 +12,7 @@ import java.util.Map;
 
 import static com.killercraft.jimy.ConfigManager.CSConfig.load;
 import static com.killercraft.jimy.ConfigManager.CSDataUtil.markPlayerDataDirty;
+import static com.killercraft.jimy.ConfigManager.CSDataUtil.saveAtomic;
 import static com.killercraft.jimy.CustomShop.*;
 import static com.killercraft.jimy.MySQL.CustomShopDatabase.enableMySQL;
 
@@ -40,12 +41,14 @@ public class CustomShopAPI {
         costName = CSColor.color(costName);
         if (!enableMySQL) {
             if (!costMap.containsKey(costId)) {
-                costMap.put(costId, costName);
+                HashMap<String, String> copy = new HashMap<>(costMap);
+                copy.put(costId, costName);
+                costMap = copy;
                 File file = new File(root, "config.yml");
                 FileConfiguration config = load(file);
                 config.set("Costs." + costId, costName.replace('§', '&'));
                 try {
-                    config.save(file);
+                    saveAtomic(config, file);
                 } catch (IOException e) {
                     e.printStackTrace();
                 }
@@ -66,12 +69,14 @@ public class CustomShopAPI {
         costName = CSColor.color(costName);
         if (!enableMySQL) {
             if (costMap.containsKey(costId)) {
-                costMap.put(costId, costName);
+                HashMap<String, String> copy = new HashMap<>(costMap);
+                copy.put(costId, costName);
+                costMap = copy;
                 File file = new File(root, "config.yml");
                 FileConfiguration config = load(file);
                 config.set("Costs." + costId, costName.replace('§', '&'));
                 try {
-                    config.save(file);
+                    saveAtomic(config, file);
                 } catch (IOException e) {
                     e.printStackTrace();
                 }
@@ -91,13 +96,15 @@ public class CustomShopAPI {
     public static boolean deleteCost(String costId, boolean clear) {
         if (!enableMySQL) {
             if (costMap.containsKey(costId)) {
-                costMap.remove(costId);
+                HashMap<String, String> copy = new HashMap<>(costMap);
+                copy.remove(costId);
+                costMap = copy;
                 if (clear) clearCost(costId);
                 File file = new File(root, "config.yml");
                 FileConfiguration config = load(file);
                 config.set("Costs." + costId, null);
                 try {
-                    config.save(file);
+                    saveAtomic(config, file);
                 } catch (IOException e) {
                     e.printStackTrace();
                 }
@@ -105,9 +112,9 @@ public class CustomShopAPI {
             }
             return false;
         }
-        if (clear) csb.clearCost(costId);
         boolean deleted = csb.deleteCosts(costId);
         if (deleted) {
+            if (clear) csb.clearCost(costId);
             HashMap<String, String> copy = new HashMap<>(costMap);
             copy.remove(costId);
             costMap = copy;

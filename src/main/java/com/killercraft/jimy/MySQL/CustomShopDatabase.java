@@ -17,8 +17,11 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 import static com.killercraft.jimy.MySQL.CSUnicodeUtil.toUnicode;
 import static com.killercraft.jimy.MySQL.CSUnicodeUtil.toWord;
@@ -43,6 +46,8 @@ public class CustomShopDatabase {
 
     private final String type = "MySQL";
     private final BlockingQueue<Connection> pool = new ArrayBlockingQueue<>(POOL_SIZE);
+    /** Caps the number of concurrently borrowed connections, including ones created on demand. */
+    private final Semaphore permits = new Semaphore(POOL_SIZE * 2, true);
 
     public String host;
     public String port;
@@ -74,14 +79,32 @@ public class CustomShopDatabase {
     }
 
     private Connection borrow() throws SQLException {
-        Connection candidate;
-        while ((candidate = pool.poll()) != null) {
-            if (isUsable(candidate)) {
-                return candidate;
-            }
-            closeQuietly(candidate);
+        boolean acquired;
+        try {
+            acquired = permits.tryAcquire(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SQLException("Interrupted while waiting for a MySQL connection");
         }
-        return createConnection();
+        if (!acquired) {
+            throw new SQLException("MySQL connection pool exhausted");
+        }
+        boolean handedOut = false;
+        try {
+            Connection candidate;
+            while ((candidate = pool.poll()) != null) {
+                if (isUsable(candidate)) {
+                    handedOut = true;
+                    return candidate;
+                }
+                closeQuietly(candidate);
+            }
+            Connection created = createConnection();
+            handedOut = true;
+            return created;
+        } finally {
+            if (!handedOut) permits.release();
+        }
     }
 
     private void release(Connection real) {
@@ -103,6 +126,8 @@ public class CustomShopDatabase {
             }
         } catch (SQLException e) {
             closeQuietly(real);
+        } finally {
+            permits.release();
         }
     }
 
@@ -269,15 +294,28 @@ public class CustomShopDatabase {
     }
 
     public boolean deleteCosts(String costId) {
-        if (!getCosts().containsKey(costId)) return false;
         try (Connection conn = getConnection();
              PreparedStatement statement = conn.prepareStatement("DELETE FROM `costs` WHERE `costid`=?")) {
             statement.setString(1, costId);
-            statement.executeUpdate();
-            clearCost(costId);
-            return true;
+            int deleted = statement.executeUpdate();
+            // Player balances are cleared by the caller only when it explicitly asked to.
+            return deleted > 0;
         } catch (SQLException e) {
             logError("MySQL delete cost error", e);
+            return false;
+        }
+    }
+
+    /** Single-row existence check instead of loading the whole costs table. */
+    public boolean costExists(String costId) {
+        try (Connection conn = getConnection();
+             PreparedStatement statement = conn.prepareStatement("SELECT 1 FROM `costs` WHERE `costid`=? LIMIT 1")) {
+            statement.setString(1, costId);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        } catch (SQLException e) {
+            logError("MySQL check cost exists error", e);
             return false;
         }
     }
@@ -331,7 +369,11 @@ public class CustomShopDatabase {
         return gs;
     }
 
-    public int selectRefresh(String shopName) {
+    /**
+     * Returns the stored refresh day, -1 when the shop has no row yet, or null when the query
+     * failed. Callers must not treat a database error as "first open today" and reset limits.
+     */
+    public Integer selectRefresh(String shopName) {
         String encoded = toUnicode(shopName);
         try (Connection conn = getConnection();
              PreparedStatement statement = conn.prepareStatement("SELECT `day` FROM `refreshshops` WHERE `shopname`=?")) {
@@ -343,6 +385,7 @@ public class CustomShopDatabase {
             }
         } catch (SQLException e) {
             logError("MySQL select refresh error", e);
+            return null;
         }
         return -1;
     }
@@ -479,7 +522,7 @@ public class CustomShopDatabase {
     }
 
     public boolean insertNewCost(String costId, String costName) {
-        if (getCosts().containsKey(costId)) return false;
+        if (costExists(costId)) return false;
         try (Connection conn = getConnection();
              PreparedStatement statement = conn.prepareStatement(
                      "INSERT INTO `costs` (`costid`, `costname`) VALUES (?,?)")) {
@@ -507,7 +550,7 @@ public class CustomShopDatabase {
     }
 
     public boolean updateCost(String costId, String costName) {
-        if (!getCosts().containsKey(costId)) return false;
+        if (!costExists(costId)) return false;
         try (Connection conn = getConnection();
              PreparedStatement statement = conn.prepareStatement(
                      "UPDATE `costs` SET `costname`=? WHERE `costid`=?")) {
@@ -546,32 +589,227 @@ public class CustomShopDatabase {
     }
 
     /**
-     * Atomically deducts cost balance. Returns false when the player has insufficient balance,
-     * avoiding the check-then-act race of the old implementation.
+     * Atomically deducts cost balance. Returns the new balance (0 when fully spent) or null
+     * when the player has insufficient balance / the query failed.
      */
-    public boolean takeCostAtomic(String playerName, String costId, int amount) {
-        if (amount <= 0) return false;
+    public Integer takeCostAtomic(String playerName, String costId, int amount) {
+        if (amount <= 0) return null;
         try (Connection conn = getConnection()) {
-            int updated;
-            try (PreparedStatement update = conn.prepareStatement(
-                    "UPDATE `playerdata` SET `costbal`=`costbal`-? WHERE `playername`=? AND `costid`=? AND `costbal`>=?")) {
-                update.setInt(1, amount);
-                update.setString(2, playerName);
-                update.setString(3, costId);
-                update.setInt(4, amount);
-                updated = update.executeUpdate();
+            boolean oldAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                int updated;
+                try (PreparedStatement update = conn.prepareStatement(
+                        "UPDATE `playerdata` SET `costbal`=`costbal`-? WHERE `playername`=? AND `costid`=? AND `costbal`>=?")) {
+                    update.setInt(1, amount);
+                    update.setString(2, playerName);
+                    update.setString(3, costId);
+                    update.setInt(4, amount);
+                    updated = update.executeUpdate();
+                }
+                if (updated <= 0) {
+                    conn.rollback();
+                    return null;
+                }
+                try (PreparedStatement delete = conn.prepareStatement(
+                        "DELETE FROM `playerdata` WHERE `playername`=? AND `costid`=? AND `costbal`<=0")) {
+                    delete.setString(1, playerName);
+                    delete.setString(2, costId);
+                    delete.executeUpdate();
+                }
+                int left = 0;
+                try (PreparedStatement select = conn.prepareStatement(
+                        "SELECT `costbal` FROM `playerdata` WHERE `playername`=? AND `costid`=?")) {
+                    select.setString(1, playerName);
+                    select.setString(2, costId);
+                    try (ResultSet result = select.executeQuery()) {
+                        if (result.next()) left = result.getInt(1);
+                    }
+                }
+                conn.commit();
+                return left;
+            } catch (SQLException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
+            } finally {
+                try {
+                    conn.setAutoCommit(oldAutoCommit);
+                } catch (SQLException ignored) {
+                }
             }
-            if (updated <= 0) return false;
-            try (PreparedStatement delete = conn.prepareStatement(
-                    "DELETE FROM `playerdata` WHERE `playername`=? AND `costid`=? AND `costbal`<=0")) {
-                delete.setString(1, playerName);
-                delete.setString(2, costId);
-                delete.executeUpdate();
-            }
-            return true;
         } catch (SQLException e) {
             logError("MySQL atomic take cost error", e);
+            return null;
+        }
+    }
+
+    /**
+     * Atomically deducts several currencies in one transaction: either every currency is
+     * charged or none is, so a failed multi-cost purchase can no longer partially charge.
+     */
+    public boolean takeCostsAtomic(String playerName, Map<String, Integer> costs) {
+        if (costs == null || costs.isEmpty()) return true;
+        TreeMap<String, Integer> sorted = new TreeMap<>(costs);
+        try (Connection conn = getConnection()) {
+            boolean oldAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                for (Map.Entry<String, Integer> entry : sorted.entrySet()) {
+                    Integer amount = entry.getValue();
+                    if (amount == null || amount <= 0) {
+                        conn.rollback();
+                        return false;
+                    }
+                    int updated;
+                    try (PreparedStatement update = conn.prepareStatement(
+                            "UPDATE `playerdata` SET `costbal`=`costbal`-? WHERE `playername`=? AND `costid`=? AND `costbal`>=?")) {
+                        update.setInt(1, amount);
+                        update.setString(2, playerName);
+                        update.setString(3, entry.getKey());
+                        update.setInt(4, amount);
+                        updated = update.executeUpdate();
+                    }
+                    if (updated <= 0) {
+                        conn.rollback();
+                        return false;
+                    }
+                    try (PreparedStatement delete = conn.prepareStatement(
+                            "DELETE FROM `playerdata` WHERE `playername`=? AND `costid`=? AND `costbal`<=0")) {
+                        delete.setString(1, playerName);
+                        delete.setString(2, entry.getKey());
+                        delete.executeUpdate();
+                    }
+                }
+                conn.commit();
+                return true;
+            } catch (SQLException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
+            } finally {
+                try {
+                    conn.setAutoCommit(oldAutoCommit);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            logError("MySQL atomic take costs error", e);
             return false;
+        }
+    }
+
+    /**
+     * Atomically adds (or, with a negative delta, subtracts) one currency balance and returns
+     * the new balance, or null on database error. Avoids the lost-update race of read-then-write.
+     */
+    public Integer addCostAtomic(String playerName, String costId, int delta) {
+        if (delta == 0) return null;
+        try (Connection conn = getConnection()) {
+            boolean oldAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement upsert = conn.prepareStatement(
+                        "INSERT INTO `playerdata` (`playername`, `costid`, `costbal`) VALUES (?,?,?) "
+                                + "ON DUPLICATE KEY UPDATE `costbal`=GREATEST(0, `costbal` + ?)")) {
+                    upsert.setString(1, playerName);
+                    upsert.setString(2, costId);
+                    upsert.setInt(3, Math.max(0, delta));
+                    upsert.setInt(4, delta);
+                    upsert.executeUpdate();
+                }
+                Integer newBalance = null;
+                try (PreparedStatement select = conn.prepareStatement(
+                        "SELECT `costbal` FROM `playerdata` WHERE `playername`=? AND `costid`=?")) {
+                    select.setString(1, playerName);
+                    select.setString(2, costId);
+                    try (ResultSet result = select.executeQuery()) {
+                        if (result.next()) newBalance = result.getInt(1);
+                    }
+                }
+                if (newBalance != null && newBalance <= 0) {
+                    try (PreparedStatement delete = conn.prepareStatement(
+                            "DELETE FROM `playerdata` WHERE `playername`=? AND `costid`=? AND `costbal`<=0")) {
+                        delete.setString(1, playerName);
+                        delete.setString(2, costId);
+                        delete.executeUpdate();
+                    }
+                    newBalance = 0;
+                }
+                conn.commit();
+                return newBalance;
+            } catch (SQLException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
+            } finally {
+                try {
+                    conn.setAutoCommit(oldAutoCommit);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            logError("MySQL atomic add cost error", e);
+            return null;
+        }
+    }
+
+    /**
+     * Atomically adds several currencies in one transaction (used to refund a failed
+     * multi-cost purchase). Returns the new balances, or null on database error.
+     */
+    public HashMap<String, Integer> addCostsAtomic(String playerName, Map<String, Integer> costs) {
+        HashMap<String, Integer> result = new HashMap<>();
+        if (costs == null || costs.isEmpty()) return result;
+        TreeMap<String, Integer> sorted = new TreeMap<>(costs);
+        try (Connection conn = getConnection()) {
+            boolean oldAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                for (Map.Entry<String, Integer> entry : sorted.entrySet()) {
+                    int delta = entry.getValue() == null ? 0 : entry.getValue();
+                    if (delta == 0) continue;
+                    try (PreparedStatement upsert = conn.prepareStatement(
+                            "INSERT INTO `playerdata` (`playername`, `costid`, `costbal`) VALUES (?,?,?) "
+                                    + "ON DUPLICATE KEY UPDATE `costbal`=GREATEST(0, `costbal` + ?)")) {
+                        upsert.setString(1, playerName);
+                        upsert.setString(2, entry.getKey());
+                        upsert.setInt(3, Math.max(0, delta));
+                        upsert.setInt(4, delta);
+                        upsert.executeUpdate();
+                    }
+                    try (PreparedStatement select = conn.prepareStatement(
+                            "SELECT `costbal` FROM `playerdata` WHERE `playername`=? AND `costid`=?")) {
+                        select.setString(1, playerName);
+                        select.setString(2, entry.getKey());
+                        try (ResultSet rs = select.executeQuery()) {
+                            if (rs.next()) result.put(entry.getKey(), rs.getInt(1));
+                        }
+                    }
+                }
+                conn.commit();
+                return result;
+            } catch (SQLException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
+            } finally {
+                try {
+                    conn.setAutoCommit(oldAutoCommit);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            logError("MySQL atomic add costs error", e);
+            return null;
         }
     }
 

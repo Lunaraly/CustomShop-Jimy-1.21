@@ -39,18 +39,20 @@ public class CSItemUseListener implements Listener {
         for (String lore : meta.getLore()) {
             if (lore == null || !lore.contains(costLore)) continue;
             String remaining = lore.replace(costLore, "");
+            String plainRemaining = CSColor.stripColor(remaining);
             String costId = null;
             String matchedName = null;
             for (Map.Entry<String, String> entry : costMap.entrySet()) {
                 String plainName = CSColor.stripColor(entry.getValue());
-                if (!plainName.isEmpty() && CSColor.stripColor(remaining).contains(plainName)) {
+                // Prefer the longest matching display name so "点数" cannot shadow "高级点数".
+                if (!plainName.isEmpty() && plainRemaining.contains(plainName)
+                        && (matchedName == null || plainName.length() > matchedName.length())) {
                     costId = entry.getKey();
                     matchedName = plainName;
-                    break;
                 }
             }
             if (costId == null) continue;
-            String rest = CSColor.stripColor(remaining).replace(matchedName, "");
+            String rest = plainRemaining.replace(matchedName, "");
             Matcher matcher = AMOUNT_PATTERN.matcher(rest);
             if (!matcher.find()) continue;
             int num;
@@ -61,18 +63,21 @@ public class CSItemUseListener implements Listener {
             }
             if (num > 0) {
                 event.setCancelled(true);
+                int heldSlot = player.getInventory().getHeldItemSlot();
                 // The item is only consumed once the balance was actually granted; in MySQL
                 // mode the callback runs on the main thread after the async write succeeded.
-                String msg = giveCost(player.getName(), costId, num, () -> consumeOne(player, costLore));
+                // The original hotbar slot is consumed so switching slots during the async
+                // write cannot leave the item uncharged.
+                String msg = giveCost(player.getName(), costId, num, () -> consumeOne(player, costLore, heldSlot));
                 if (msg != null) player.sendMessage(msg);
             }
             break;
         }
     }
 
-    private void consumeOne(Player player, String costLore) {
+    private void consumeOne(Player player, String costLore, int slot) {
         PlayerInventory inv = player.getInventory();
-        ItemStack hand = inv.getItemInMainHand();
+        ItemStack hand = inv.getItem(slot);
         if (hand == null || hand.getType() == Material.AIR || !hand.hasItemMeta()) return;
         ItemMeta meta = hand.getItemMeta();
         if (meta == null || !meta.hasLore()) return;
@@ -87,9 +92,9 @@ public class CSItemUseListener implements Listener {
         int amount = hand.getAmount();
         if (amount > 1) {
             hand.setAmount(amount - 1);
-            inv.setItemInMainHand(hand);
+            inv.setItem(slot, hand);
         } else {
-            inv.setItemInMainHand(null);
+            inv.setItem(slot, null);
         }
     }
 }

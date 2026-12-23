@@ -1,7 +1,9 @@
 package com.killercraft.jimy.Listeners;
 
 import com.killercraft.jimy.Manager.CSShopHolder;
+import com.killercraft.jimy.Utils.CSCostUtil;
 import com.killercraft.jimy.Utils.CSUtil;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -11,6 +13,7 @@ import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -19,10 +22,20 @@ import java.util.UUID;
 
 import static com.killercraft.jimy.CustomShop.invClickCooldownMap;
 import static com.killercraft.jimy.CustomShop.langMap;
+import static com.killercraft.jimy.CustomShop.plugin;
+import static com.killercraft.jimy.MySQL.CustomShopDatabase.enableMySQL;
 import static com.killercraft.jimy.Utils.CSUtil.clickShop;
 import static com.killercraft.jimy.Utils.CSUtil.closeShop;
 
 public class CSInvListener implements Listener {
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        if (!enableMySQL || plugin == null || !plugin.isEnabled()) return;
+        String name = event.getPlayer().getName();
+        // Warm the balance cache off the main thread so placeholders do not start at 0.
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> CSCostUtil.refreshCache(name));
+    }
 
     @EventHandler
     public void onClick(InventoryClickEvent event) {

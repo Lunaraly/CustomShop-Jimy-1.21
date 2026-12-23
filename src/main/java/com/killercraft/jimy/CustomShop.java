@@ -93,7 +93,7 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
         Bukkit.getScheduler().runTaskTimer(this, new CSRefreshRunnable(), 1200, 1200);
         Bukkit.getScheduler().runTaskTimer(this, new CSSaveDataRunnable(), 6000, 6000);
         if (enableMySQL) {
-            Bukkit.getScheduler().runTaskTimerAsynchronously(this, new CustomShopSQLUpdate(), 30, 30);
+            Bukkit.getScheduler().runTaskTimerAsynchronously(this, new CustomShopSQLUpdate(), 60, 60);
         } else if (CustomShopDatabase.mysqlConfigured) {
             // MySQL is configured but unreachable: retry every minute instead of staying on local data forever.
             new CSMySQLRetryRunnable().runTaskTimer(this, 1200L, 1200L);

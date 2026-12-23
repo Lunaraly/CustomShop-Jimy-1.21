@@ -1,5 +1,6 @@
 package com.killercraft.jimy.Manager;
 
+import com.killercraft.jimy.CustomShop;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -31,7 +32,8 @@ public class CSPAPIHooker extends PlaceholderExpansion {
 
     @Override
     public String getVersion() {
-        return "2.0.2";
+        CustomShop plugin = CustomShop.plugin;
+        return plugin == null ? "2.0.3" : plugin.getDescription().getVersion();
     }
 
     @Override

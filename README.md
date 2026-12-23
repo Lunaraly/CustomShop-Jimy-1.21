@@ -1,4 +1,4 @@
-# CustomShop 2.0.2（Minecraft 1.21 ~ 26.4.x 适配版）
+# CustomShop 2.0.3（Minecraft 1.21 ~ 26.4.x 适配版）
 
 原始项目：https://github.com/JimySpirits/CustomShop （作者 Jimy_Spirits）
 
@@ -69,7 +69,20 @@
     - 创建商店时禁止名称包含 `.`（避免破坏 YAML 路径）；
     - 颜色码支持 `&#RRGGBB` 十六进制写法；
     - MySQL 启动连接失败时输出 SEVERE 告警并回退本地数据，之后每分钟自动重试，连接恢复后自动切换到数据库。
-11. **命令增强与补全**
+11. **2.0.3 修复与加固**
+    - 修复 MySQL 模式 `/cshop cost delete <id> false` 仍清空玩家余额的问题（`deleteCosts` 不再无条件清理余额）；
+    - 修复 `s~daylimit` 每日重置把剩余数量写成时段导致限购失效的问题：新增第 5 段保存原始上限（`s~daylimit~<时段>~<剩余>~<上限>`），旧 4 段格式自动兼容；
+    - MySQL 购买扣款全面移出主线程：购买预检后异步执行多货币事务扣款（全成功或全回滚），再回主线程扣其他条件并发货；若后续条件失败自动异步退还；
+    - MySQL 模式 `checkCost` 主线程缓存未命中时立即返回 0 并在后台加载，不再阻塞主线程；玩家进服时异步预热余额缓存；
+    - 修复 MySQL 自动重连在切换失败后仍取消重试任务的问题，切换前先保存本地数据；
+    - 修复 `selectRefresh` 无法区分「无记录」与「查库失败」的问题，数据库异常不再误重置每日限购；
+    - 修复 MySQL 模式关服时关闭编辑界面触发异步任务异常导致最后编辑丢失的问题；
+    - `giveCost` / `delCost` 改为数据库原子增减（`ON DUPLICATE KEY UPDATE`），避免并发读改写丢更新；新增多货币事务扣款与批量退还；
+    - `CustomShopAPI` 写入 `config.yml` 改为原子替换，本地 `costMap` 改为写时复制；货币创建/改名/删除改用单行存在性查询，不再全表扫描；
+    - 连接池增加并发信号量上限（最多 16 个借出连接），避免异步任务突增时连接数失控；
+    - `costs` 刷新间隔调整为 3 秒（在线玩家余额仍每 15 秒刷新）；PAPI 扩展版本号改为读取插件实际版本；
+    - 货币物品使用：优先匹配最长货币名，按触发时的快捷栏槽位扣除，避免切槽位白嫖。
+12. **命令增强与补全**
    - 原单命令 `/cshop` 扩展为 `help | reload | list | open <商店> [玩家] | edit <商店> | refresh | create <商店> <行数1-6> | delete <商店> | costs | cost list|create|rename|delete|clear | givecost | takecost | upload shops|playerdata`，并带 TAB 补全；
    - 控制台可用 `reload` / `open` / `givecost` / `takecost`；
    - 打开商店会校验 `customshop.open.<商店名>` 权限（无权限发送 `NoPermission` 提示）。

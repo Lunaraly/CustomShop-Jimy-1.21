@@ -23,9 +23,20 @@ public class CSMySQLRetryRunnable extends BukkitRunnable {
             if (!CSConfig.tryReconnect()) return;
             Bukkit.getScheduler().runTask(plugin, () -> {
                 if (enableMySQL) return;
-                plugin.getLogger().info("MySQL connection restored, switching to database storage.");
-                CSConfig.update();
-                cancel();
+                try {
+                    // Persist local data before switching storage so nothing edited while the
+                    // database was unreachable is lost.
+                    com.killercraft.jimy.ConfigManager.CSDataUtil.saveData();
+                    com.killercraft.jimy.ConfigManager.CSDataUtil.saveShops();
+                    com.killercraft.jimy.ConfigManager.CSDataUtil.saveRefresh();
+                    CSConfig.update();
+                } catch (RuntimeException e) {
+                    plugin.getLogger().warning("Switching to MySQL failed: " + e);
+                }
+                if (enableMySQL) {
+                    plugin.getLogger().info("MySQL connection restored, switching to database storage.");
+                    cancel();
+                }
             });
         });
     }

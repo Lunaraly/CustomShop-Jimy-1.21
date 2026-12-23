@@ -135,7 +135,10 @@ public class GuiShop {
                 if (lore != null && lore.startsWith("s~")) {
                     String[] loreSplit = lore.split("~");
                     if (loreSplit.length >= 4 && loreSplit[1].equalsIgnoreCase("daylimit")) {
-                        changeMap.put(i, "s~daylimit~" + loreSplit[2] + "~" + loreSplit[2]);
+                        // Format: s~daylimit~<HH.mm>~<remaining>~<max>. Older items only have
+                        // 4 parts; treat their current remaining value as the maximum.
+                        String max = loreSplit.length >= 5 ? loreSplit[4] : loreSplit[3];
+                        changeMap.put(i, "s~daylimit~" + loreSplit[2] + "~" + max + "~" + max);
                     } else if (loreSplit.length >= 5 && loreSplit[1].equalsIgnoreCase("randomtime")) {
                         try {
                             String[] time = loreSplit[2].split("\\.");

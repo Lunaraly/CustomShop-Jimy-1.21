@@ -24,7 +24,7 @@ public class CustomShopSQLUpdate implements Runnable {
         }
         // Every 15 seconds refresh cached balances of online players so placeholder output stays
         // close to the database without querying it on every placeholder request.
-        if (++tick % 10 == 0) {
+        if (++tick % 5 == 0) {
             List<String> names = new ArrayList<>();
             for (Player player : Bukkit.getOnlinePlayers()) {
                 names.add(player.getName());
