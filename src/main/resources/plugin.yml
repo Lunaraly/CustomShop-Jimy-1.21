@@ -1,0 +1,15 @@
+name: CustomShop
+version: 2.0.0
+main: com.killercraft.jimy.CustomShop
+api-version: '1.21'
+author: Jimy_Spirits
+description: GUI player shop with custom currencies, compatible with Minecraft 1.21 - 26.4.x
+depend:
+  - Vault
+softdepend:
+  - PlayerPoints
+  - PlaceholderAPI
+commands:
+  cshop:
+    description: CustomShop main command
+    usage: /cshop [open|costs]
