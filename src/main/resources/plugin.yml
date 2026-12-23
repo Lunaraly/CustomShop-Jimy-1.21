@@ -1,5 +1,5 @@
 name: CustomShop
-version: 2.0.0
+version: 2.0.1
 main: com.killercraft.jimy.CustomShop
 api-version: '1.21'
 author: Jimy_Spirits
@@ -13,3 +13,10 @@ commands:
   cshop:
     description: CustomShop main command
     usage: /cshop [open|costs]
+permissions:
+  customshop.admin:
+    description: Allows managing shops, currencies and plugin settings
+    default: op
+  customshop.open.*:
+    description: Allows opening every shop
+    default: op

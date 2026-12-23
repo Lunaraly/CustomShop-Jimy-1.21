@@ -1,4 +1,4 @@
-# CustomShop 2.0.0（Minecraft 1.21 ~ 26.4.x 适配版）
+# CustomShop 2.0.1（Minecraft 1.21 ~ 26.4.x 适配版）
 
 原始项目：https://github.com/JimySpirits/CustomShop （作者 Jimy_Spirits）
 
@@ -48,7 +48,17 @@
    - `addItem` 背包满时掉落在地面并提示；商品购买数量解析更健壮（支持 `x` / `X` / `×`）；
    - 重载/删除商店时安全关闭所有已打开的相关界面；
    - 每日限购、刷新任务、定时保存逻辑完整保留。
-9. **命令增强与补全**
+9. **2.0.1 质量修复**
+   - 售罄商品（`limit=0` / `daylimit=0`）在扣费前预检，不再先扣钱再提示无库存；
+   - `/cshop givecost|takecost` 与所有条件数量拒绝非正数，防止负数反向刷货币或刷钱；
+   - MySQL 扣自定义货币改为单条原子 `UPDATE ... WHERE costbal>=?`，并加入购买处理中的玩家锁，避免并发重复购买；
+   - 移除每 1.5 秒全表读取 playerdata 的无用查询，`costs` 刷新失败时保留旧缓存；
+   - 编辑界面关闭时保留无 Lore 的普通物品；编辑界面额外拦截 F 键交换与双击收集；
+   - 修复 `b~perm~节点` 的 Lore 显示；日期键改为 `yyyyMMdd`（修复跨年每日限购不重置）；
+   - 规则前缀严格匹配 `b~` / `m~` / `s~`，不再误伤普通描述文本；
+   - 新增 `customshop.admin` 权限节点（默认 OP），管理命令支持控制台与权限插件，TAB 补全更完整；
+   - PAPI 占位符支持带下划线的货币 id；关服前自动保存仍打开的编辑界面；`/cshop upload` 改为异步并带 30 秒确认窗口。
+10. **命令增强与补全**
    - 原单命令 `/cshop` 扩展为 `help | reload | list | open <商店> [玩家] | edit <商店> | refresh | create <商店> <行数1-6> | delete <商店> | costs | cost list|create|rename|delete|clear | givecost | takecost | upload shops|playerdata`，并带 TAB 补全；
    - 控制台可用 `reload` / `open` / `givecost` / `takecost`；
    - 打开商店会校验 `customshop.open.<商店名>` 权限（无权限发送 `NoPermission` 提示）。

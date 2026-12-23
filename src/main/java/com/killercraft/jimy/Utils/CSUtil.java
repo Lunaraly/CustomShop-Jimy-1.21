@@ -17,6 +17,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static com.killercraft.jimy.ConfigManager.CSConfig.update;
 import static com.killercraft.jimy.ConfigManager.CSDataUtil.*;
@@ -27,6 +30,9 @@ import static com.killercraft.jimy.Utils.CSItemUtil.*;
 import static com.killercraft.jimy.Utils.CSItemUtil.takeIdNeed;
 
 public class CSUtil {
+
+    /** Players whose purchase is currently being processed (prevents double-spend on slow MySQL queries). */
+    public static final Set<UUID> clickingPlayers = ConcurrentHashMap.newKeySet();
 
     private static String msg(String key) {
         return langMap.getOrDefault(key, "");
@@ -43,47 +49,51 @@ public class CSUtil {
         return customShops;
     }
 
-    public static void sendList(Player player) {
+    private static boolean isAdminSender(CommandSender sender) {
+        return !(sender instanceof Player) || sender.hasPermission("customshop.admin");
+    }
+
+    public static void sendList(CommandSender sender) {
+        if (!isAdminSender(sender)) return;
         if (!enableMySQL) {
-            if (!player.isOp()) return;
-            player.sendMessage(msg("ShopList"));
+            sender.sendMessage(msg("ShopList"));
             String title = CSColor.color("&f") + ">> ";
             for (String name : customShops.keySet()) {
-                player.sendMessage(title + name);
+                sender.sendMessage(title + name);
             }
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 HashMap<String, GuiShop> cshops = getShops();
                 Bukkit.getScheduler().runTask(plugin, () -> {
-                    player.sendMessage(msg("ShopList"));
+                    sender.sendMessage(msg("ShopList"));
                     String title = CSColor.color("&f") + ">> ";
                     for (String name : cshops.keySet()) {
-                        player.sendMessage(title + name);
+                        sender.sendMessage(title + name);
                     }
                 });
             });
         }
     }
 
-    public static void sendCostList(Player player) {
+    public static void sendCostList(CommandSender sender) {
         String costTitle = msg("CostTitle");
         String costName = msg("CostName");
         String sep = CSColor.color("&a") + "=============CustomShop=============";
         if (!enableMySQL) {
-            player.sendMessage(sep);
+            sender.sendMessage(sep);
             for (String costId : costMap.keySet()) {
-                player.sendMessage(costTitle + costId + " " + costName + costMap.get(costId));
+                sender.sendMessage(costTitle + costId + " " + costName + costMap.get(costId));
             }
-            player.sendMessage(sep);
+            sender.sendMessage(sep);
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 HashMap<String, String> costs = csb.getCosts();
                 Bukkit.getScheduler().runTask(plugin, () -> {
-                    player.sendMessage(sep);
+                    sender.sendMessage(sep);
                     for (String costId : costs.keySet()) {
-                        player.sendMessage(costTitle + costId + " " + costName + costs.get(costId));
+                        sender.sendMessage(costTitle + costId + " " + costName + costs.get(costId));
                     }
-                    player.sendMessage(sep);
+                    sender.sendMessage(sep);
                 });
             });
         }
@@ -149,7 +159,7 @@ public class CSUtil {
     }
 
     public static void openEditInv(Player player, String rawShopName) {
-        if (!player.isOp()) return;
+        if (!player.hasPermission("customshop.admin")) return;
         String shopName = color(rawShopName);
         if (!enableMySQL) {
             if (customShops.containsKey(shopName)) {
@@ -171,8 +181,8 @@ public class CSUtil {
         }
     }
 
-    public static void refreshShop(Player player, String rawShopName) {
-        if (!player.isOp()) return;
+    public static void refreshShop(CommandSender sender, String rawShopName) {
+        if (!isAdminSender(sender)) return;
         String shopName = color(rawShopName);
         if (!enableMySQL) {
             if (customShops.containsKey(shopName)) {
@@ -192,9 +202,9 @@ public class CSUtil {
                     gs.refresh();
                 }
                 gs.refreshItems();
-                player.sendMessage(msg("ShopRefresh"));
+                sender.sendMessage(msg("ShopRefresh"));
             } else {
-                player.sendMessage(msg("NoShop"));
+                sender.sendMessage(msg("NoShop"));
             }
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
@@ -214,36 +224,36 @@ public class CSUtil {
                             gs.refresh();
                         }
                         gs.refreshItems();
-                        player.sendMessage(msg("ShopRefresh"));
+                        sender.sendMessage(msg("ShopRefresh"));
                     } else {
-                        player.sendMessage(msg("NoShop"));
+                        sender.sendMessage(msg("NoShop"));
                     }
                 });
             });
         }
     }
 
-    public static void createShop(Player player, String[] args) {
-        if (!player.isOp()) return;
+    public static void createShop(CommandSender sender, String[] args) {
+        if (!isAdminSender(sender)) return;
         int line;
         try {
             line = Integer.parseInt(args[2]);
         } catch (NumberFormatException e) {
-            player.sendMessage(msg("LineNull"));
+            sender.sendMessage(msg("LineNull"));
             return;
         }
         String shopName = color(args[1]);
         if (line < 1 || line > 6) {
-            player.sendMessage(msg("LineNull"));
+            sender.sendMessage(msg("LineNull"));
             return;
         }
         if (!enableMySQL) {
             if (!customShops.containsKey(shopName)) {
                 customShops.put(shopName, new GuiShop(line, shopName));
                 saveShops();
-                player.sendMessage(msg("ShopCreate"));
+                sender.sendMessage(msg("ShopCreate"));
             } else {
-                player.sendMessage(msg("AlreadyCreate"));
+                sender.sendMessage(msg("AlreadyCreate"));
             }
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
@@ -257,13 +267,13 @@ public class CSUtil {
                     message = msg("AlreadyCreate");
                 }
                 String finalMessage = message;
-                Bukkit.getScheduler().runTask(plugin, () -> player.sendMessage(finalMessage));
+                Bukkit.getScheduler().runTask(plugin, () -> sender.sendMessage(finalMessage));
             });
         }
     }
 
-    public static void deleteShop(Player player, String rawShopName) {
-        if (!player.isOp()) return;
+    public static void deleteShop(CommandSender sender, String rawShopName) {
+        if (!isAdminSender(sender)) return;
         String shopName = color(rawShopName);
         if (!enableMySQL) {
             if (customShops.containsKey(shopName)) {
@@ -273,9 +283,9 @@ public class CSUtil {
                 refreshShops.remove(shopName);
                 saveShops();
                 saveRefresh();
-                player.sendMessage(msg("ShopDelete"));
+                sender.sendMessage(msg("ShopDelete"));
             } else {
-                player.sendMessage(msg("NoShop"));
+                sender.sendMessage(msg("NoShop"));
             }
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
@@ -290,7 +300,7 @@ public class CSUtil {
                 }
                 String finalMessage = message;
                 Bukkit.getScheduler().runTask(plugin, () -> {
-                    player.sendMessage(finalMessage);
+                    sender.sendMessage(finalMessage);
                     closeAllPlayerCustomShop(shopName, "delete");
                 });
             });
@@ -360,10 +370,14 @@ public class CSUtil {
     }
 
     public static void upLoadShopCostData() {
-        if (customShops.size() >= 1) {
+        upLoadShopCostData(new HashMap<>(customShops));
+    }
+
+    public static void upLoadShopCostData(Map<String, GuiShop> shops) {
+        if (shops.size() >= 1) {
             csb.deleteAllShop();
             csb.deleteAllRefresh();
-            for (GuiShop gs : customShops.values()) {
+            for (GuiShop gs : shops.values()) {
                 csb.insertShop(gs);
             }
         }
@@ -427,7 +441,8 @@ public class CSUtil {
         HashMap<Integer, ItemStack> items = new HashMap<>();
         for (int i = 0; i < inv.getSize(); i++) {
             ItemStack stack = inv.getItem(i);
-            if (stack != null && stack.hasItemMeta()) {
+            // Keep every non-air item, including plain vanilla items without meta/lore.
+            if (stack != null && !stack.getType().isAir()) {
                 items.put(i, stack);
             }
         }
@@ -453,21 +468,43 @@ public class CSUtil {
 
     public static void clickShop(String shopName, Player player, int slot) {
         if (!enableMySQL) {
-            GuiShop gs = customShops.get(shopName);
-            if (gs == null) {
-                player.sendMessage(msg("NoShop"));
-                return;
+            try {
+                GuiShop gs = customShops.get(shopName);
+                if (gs == null) {
+                    player.sendMessage(msg("NoShop"));
+                    return;
+                }
+                handleClick(gs, player, slot, false);
+            } finally {
+                clickingPlayers.remove(player.getUniqueId());
             }
-            handleClick(gs, player, slot, false);
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 GuiShop gs = csb.selectShop(shopName);
                 if (gs == null) {
-                    Bukkit.getScheduler().runTask(plugin, () -> player.sendMessage(msg("NoShop")));
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        player.sendMessage(msg("NoShop"));
+                        clickingPlayers.remove(player.getUniqueId());
+                    });
                     return;
                 }
-                Bukkit.getScheduler().runTask(plugin, () -> handleClick(gs, player, slot, true));
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    try {
+                        handleClick(gs, player, slot, true);
+                    } finally {
+                        clickingPlayers.remove(player.getUniqueId());
+                    }
+                });
             });
+        }
+    }
+
+    private static int parsePositiveInt(String text) {
+        try {
+            int value = Integer.parseInt(text.trim());
+            return value > 0 ? value : -1;
+        } catch (RuntimeException e) {
+            return -1;
         }
     }
 
@@ -481,36 +518,65 @@ public class CSUtil {
         List<String> lores = oMeta.getLore();
         if (lores == null) return;
 
+        // Reject sold-out items before charging the player.
+        for (String lore : lores) {
+            if (lore == null || !lore.startsWith("s~")) continue;
+            String[] s = lore.split("~");
+            try {
+                if (s.length > 2 && s[1].equalsIgnoreCase("limit")
+                        && Integer.parseInt(s[2].trim()) <= 0) {
+                    player.sendMessage(msg("NoStock"));
+                    return;
+                }
+                if (s.length > 3 && s[1].equalsIgnoreCase("daylimit")
+                        && Integer.parseInt(s[3].trim()) <= 0) {
+                    player.sendMessage(msg("NoStock"));
+                    return;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
         boolean isBuy = false;
         List<String> takeList = new ArrayList<>();
         for (String lore : lores) {
-            if (lore == null || !lore.startsWith("b")) continue;
+            if (lore == null || !lore.startsWith("b~")) continue;
             String[] buy = lore.split("~");
             if (buy.length < 2) continue;
             try {
                 switch (buy[1].toLowerCase()) {
-                    case "eco":
-                        isBuy = checkEcoNeed(Integer.parseInt(buy[2]), player);
+                    case "eco": {
+                        int need = buy.length > 2 ? parsePositiveInt(buy[2]) : -1;
+                        isBuy = need > 0 && checkEcoNeed(need, player);
                         takeList.add(lore);
                         break;
-                    case "point":
-                        isBuy = checkPointNeed(Integer.parseInt(buy[2]), player);
+                    }
+                    case "point": {
+                        int need = buy.length > 2 ? parsePositiveInt(buy[2]) : -1;
+                        isBuy = need > 0 && checkPointNeed(need, player);
                         takeList.add(lore);
                         break;
-                    case "item":
-                        isBuy = checkItemNeed(buy[2], Integer.parseInt(buy[3]), player);
+                    }
+                    case "item": {
+                        int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
+                        isBuy = need > 0 && checkItemNeed(buy[2], need, player);
                         takeList.add(lore);
                         break;
-                    case "cost":
-                        isBuy = checkCostNeed(buy[2], Integer.parseInt(buy[3]), player);
+                    }
+                    case "cost": {
+                        int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
+                        isBuy = need > 0 && checkCostNeed(buy[2], need, player);
                         takeList.add(lore);
                         break;
-                    case "id":
-                        isBuy = checkIdNeed(buy[2], Integer.parseInt(buy[4]), player);
+                    }
+                    case "id": {
+                        int need = buy.length > 4 ? parsePositiveInt(buy[4]) : -1;
+                        isBuy = need > 0 && checkIdNeed(buy[2], need, player);
                         takeList.add(lore);
                         break;
+                    }
                     case "perm":
-                        isBuy = player.hasPermission(buy[2]);
+                        isBuy = buy.length > 2 && player.hasPermission(buy[2]);
                         break;
                     case "none":
                         isBuy = true;
@@ -535,21 +601,31 @@ public class CSUtil {
             boolean ok = true;
             try {
                 switch (buy[1].toLowerCase()) {
-                    case "eco":
-                        ok = takeEcoNeed(Integer.parseInt(buy[2]), player);
+                    case "eco": {
+                        int need = buy.length > 2 ? parsePositiveInt(buy[2]) : -1;
+                        ok = need > 0 && takeEcoNeed(need, player);
                         break;
-                    case "point":
-                        ok = takePointNeed(Integer.parseInt(buy[2]), player);
+                    }
+                    case "point": {
+                        int need = buy.length > 2 ? parsePositiveInt(buy[2]) : -1;
+                        ok = need > 0 && takePointNeed(need, player);
                         break;
-                    case "item":
-                        takeItemNeed(buy[2], Integer.parseInt(buy[3]), player);
+                    }
+                    case "item": {
+                        int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
+                        if (need > 0) takeItemNeed(buy[2], need, player); else ok = false;
                         break;
-                    case "cost":
-                        ok = takeCostNeed(buy[2], Integer.parseInt(buy[3]), player);
+                    }
+                    case "cost": {
+                        int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
+                        ok = need > 0 && takeCostNeed(buy[2], need, player);
                         break;
-                    case "id":
-                        takeIdNeed(buy[2], Integer.parseInt(buy[4]), player);
+                    }
+                    case "id": {
+                        int need = buy.length > 4 ? parsePositiveInt(buy[4]) : -1;
+                        if (need > 0) takeIdNeed(buy[2], need, player); else ok = false;
                         break;
+                    }
                     default:
                         break;
                 }
@@ -584,7 +660,7 @@ public class CSUtil {
         HashMap<Integer, String> changeMap = new HashMap<>();
         int i = 0;
         for (String lore : new ArrayList<>(lores)) {
-            if (lore != null && lore.startsWith("s")) {
+            if (lore != null && lore.startsWith("s~")) {
                 String[] setting = lore.split("~");
                 if (setting.length > 1) {
                     try {

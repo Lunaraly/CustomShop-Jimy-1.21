@@ -87,15 +87,11 @@ public class GuiShop {
 
     public String getItemsString() {
         StringBuilder s = new StringBuilder();
-        int a = 0;
         for (Map.Entry<Integer, ItemStack> entry : items.entrySet()) {
             String data = toData(entry.getValue());
             if (data == null) continue;
+            if (s.length() > 0) s.append('$');
             s.append(entry.getKey()).append('#').append(data);
-            if (a != items.size() - 1) {
-                s.append('$');
-            }
-            a++;
         }
         return s.toString();
     }
@@ -130,7 +126,7 @@ public class GuiShop {
             HashMap<Integer, String> changeMap = new HashMap<>();
             int i = 0;
             for (String lore : loreList) {
-                if (lore != null && lore.startsWith("s")) {
+                if (lore != null && lore.startsWith("s~")) {
                     String[] loreSplit = lore.split("~");
                     if (loreSplit.length >= 4 && loreSplit[1].equalsIgnoreCase("daylimit")) {
                         changeMap.put(i, "s~daylimit~" + loreSplit[2] + "~" + loreSplit[2]);
@@ -206,7 +202,7 @@ public class GuiShop {
         boolean lock = false;
         for (String lore : lores) {
             if (lore == null) continue;
-            if (lore.startsWith("b")) {
+            if (lore.startsWith("b~")) {
                 String[] loreSplit = lore.split("~");
                 String buyLore = "";
                 String type = loreSplit.length > 1 ? loreSplit[1] : "none";
@@ -222,8 +218,8 @@ public class GuiShop {
                             .replace("<item>", loreSplit[3]).replace("<value>", loreSplit[4]);
                 } else if (type.equalsIgnoreCase("none")) {
                     buyLore = langMap.getOrDefault("NoneString", "");
-                } else if (type.equalsIgnoreCase("perm") && loreSplit.length > 3) {
-                    buyLore = langMap.getOrDefault("PermString", "").replace("<perm>", loreSplit[3]);
+                } else if (type.equalsIgnoreCase("perm") && loreSplit.length > 2) {
+                    buyLore = langMap.getOrDefault("PermString", "").replace("<perm>", loreSplit[2]);
                 } else if (type.equalsIgnoreCase("cost") && loreSplit.length > 3) {
                     if (costMap.containsKey(loreSplit[2])) {
                         buyLore = langMap.getOrDefault("CostString", "")
@@ -233,14 +229,14 @@ public class GuiShop {
                     buyLore = lore;
                 }
                 if (!buyLore.isEmpty()) buyLores.add(buyLore);
-            } else if (lore.startsWith("m")) {
+            } else if (lore.startsWith("m~")) {
                 if (lore.contains("~")) {
                     String[] loreSplit = lore.split("~", 2);
                     mLores.add(loreSplit[1]);
                 } else {
                     buyLores.add(lore);
                 }
-            } else if (lore.startsWith("s")) {
+            } else if (lore.startsWith("s~")) {
                 String[] loreSplit = lore.split("~");
                 if (loreSplit.length > 1 && loreSplit[1].equalsIgnoreCase("limit") && loreSplit.length > 2) {
                     mLores.add(langMap.getOrDefault("Limit", "").replace("<value>", loreSplit[2]));

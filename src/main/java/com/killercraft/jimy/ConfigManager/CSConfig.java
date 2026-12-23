@@ -47,7 +47,7 @@ public class CSConfig {
         }
         langMap = newLangMap;
         costMap = newCostMap;
-        day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
+        day = currentDay();
 
         enableMySQL = false;
         if (config.getBoolean("MySQL", false)) {
@@ -78,5 +78,16 @@ public class CSConfig {
 
     public static FileConfiguration load(File file) {
         return CSDataUtil.load(file);
+    }
+
+    /**
+     * Returns the current date as yyyyMMdd. Using the full date (instead of DAY_OF_YEAR)
+     * avoids daily limits/refresh being treated as unchanged across a year boundary.
+     */
+    public static int currentDay() {
+        Calendar calendar = Calendar.getInstance();
+        return calendar.get(Calendar.YEAR) * 10000
+                + (calendar.get(Calendar.MONTH) + 1) * 100
+                + calendar.get(Calendar.DAY_OF_MONTH);
     }
 }

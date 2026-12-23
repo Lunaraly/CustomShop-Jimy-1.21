@@ -31,21 +31,30 @@ public class CSPAPIHooker extends PlaceholderExpansion {
 
     @Override
     public String getVersion() {
-        return "2.0.0";
+        return "2.0.1";
     }
 
     @Override
     public String onPlaceholderRequest(Player player, String params) {
         if (player == null || params == null) return null;
         if (params.startsWith("cost_")) {
-            String[] split = params.split("_", 3);
-            if (split.length < 3) return null;
-            String costId = split[1];
+            String costId;
+            String field;
+            if (params.endsWith("_name")) {
+                costId = params.substring("cost_".length(), params.length() - "_name".length());
+                field = "name";
+            } else if (params.endsWith("_bal")) {
+                costId = params.substring("cost_".length(), params.length() - "_bal".length());
+                field = "bal";
+            } else {
+                return null;
+            }
+            if (costId.isEmpty()) return null;
             String costName = costMap.get(costId);
             if (costName == null) return null;
-            if (split[2].equals("name")) {
+            if (field.equals("name")) {
                 return costName;
-            } else if (split[2].equals("bal")) {
+            } else {
                 return String.valueOf(checkCost(player.getName(), costId));
             }
         }

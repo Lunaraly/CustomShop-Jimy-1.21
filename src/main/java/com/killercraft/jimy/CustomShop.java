@@ -3,6 +3,7 @@ package com.killercraft.jimy;
 import com.killercraft.jimy.Listeners.CSInvListener;
 import com.killercraft.jimy.Listeners.CSItemUseListener;
 import com.killercraft.jimy.Manager.CSPAPIHooker;
+import com.killercraft.jimy.Manager.CSShopHolder;
 import com.killercraft.jimy.Manager.GuiShop;
 import com.killercraft.jimy.Manager.PlayerPointsHook;
 import com.killercraft.jimy.MySQL.CustomShopDatabase;
@@ -18,12 +19,14 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
 
 import javax.annotation.Nonnull;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -55,7 +58,6 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
     public static volatile HashMap<String, String> langMap = new HashMap<>();
     public static volatile HashMap<String, String> costMap = new HashMap<>();
     public static HashMap<String, HashMap<String, Integer>> playerData = new HashMap<>();
-    public static volatile HashMap<String, HashMap<String, Integer>> hookPlayerData = new HashMap<>();
     public static HashMap<String, GuiShop> customShops = new HashMap<>();
     public static HashMap<String, Integer> refreshShops = new HashMap<>();
 
@@ -106,6 +108,21 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
         }
     }
 
+    private static final String ADMIN_PERMISSION = "customshop.admin";
+    private static final long UPLOAD_CONFIRM_MS = 30_000L;
+
+    private final HashMap<String, Long> uploadConfirm = new HashMap<>();
+
+    private boolean isAdmin(CommandSender sender) {
+        return !(sender instanceof Player) || sender.hasPermission(ADMIN_PERMISSION);
+    }
+
+    private boolean requireAdmin(CommandSender sender) {
+        if (isAdmin(sender)) return true;
+        sender.sendMessage(langMap.getOrDefault("NoPermission", "").replace("<perm>", ADMIN_PERMISSION));
+        return false;
+    }
+
     private void sendHelp(CommandSender sender, boolean admin) {
         sender.sendMessage(CSColor.color("&a=============CustomShop============="));
         sender.sendMessage(CSColor.color("&9/cshop open <商店名> &7- 打开指定商店"));
@@ -133,101 +150,114 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
     @Override
     public boolean onCommand(@Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String label, @Nonnull String[] args) {
         if (!command.getName().equalsIgnoreCase("cshop")) return false;
-
-        if (sender instanceof Player) {
-            Player player = (Player) sender;
-            boolean admin = player.isOp();
-            if (args.length < 1) {
-                sendHelp(player, admin);
-                return true;
-            }
-            if (args[0].equalsIgnoreCase("reload")) {
-                if (!player.isOp()) return true;
-                CSUtil.reloadConfig(player);
-            } else if (args[0].equalsIgnoreCase("list")) {
-                if (!player.isOp()) return true;
-                sendList(player);
-            } else if (args[0].equalsIgnoreCase("open")) {
+        Player player = sender instanceof Player ? (Player) sender : null;
+        boolean admin = isAdmin(sender);
+        if (args.length < 1) {
+            sendHelp(sender, admin);
+            return true;
+        }
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        switch (sub) {
+            case "reload":
+                if (requireAdmin(sender)) CSUtil.reloadConfig(sender);
+                break;
+            case "list":
+                if (requireAdmin(sender)) sendList(sender);
+                break;
+            case "open":
                 if (args.length == 2) {
+                    if (player == null) {
+                        sender.sendMessage(CSColor.color("&c控制台请使用 /cshop open <商店名> <玩家名>"));
+                        break;
+                    }
                     if (!player.hasPermission("customshop.open." + args[1])) {
                         player.sendMessage(langMap.getOrDefault("NoPermission", "").replace("<perm>", "customshop.open." + args[1]));
-                        return true;
+                        break;
                     }
                     openShop(player, args[1]);
                 } else if (args.length == 3) {
-                    if (!player.isOp()) return true;
+                    if (!requireAdmin(sender)) break;
                     Player target = Bukkit.getPlayer(args[2]);
-                    if (target == null) return true;
+                    if (target == null) {
+                        sender.sendMessage(CSColor.color("&c玩家不在线: " + args[2]));
+                        break;
+                    }
                     openShop(target, args[1]);
+                } else {
+                    sendHelp(sender, admin);
                 }
-            } else if (args[0].equalsIgnoreCase("edit") && args.length == 2) {
-                if (!player.isOp()) return true;
+                break;
+            case "edit":
+                if (args.length != 2) { sendHelp(sender, admin); break; }
+                if (!requireAdmin(sender)) break;
+                if (player == null) {
+                    sender.sendMessage(CSColor.color("&c该命令只能由玩家执行"));
+                    break;
+                }
                 openEditInv(player, args[1]);
-            } else if (args[0].equalsIgnoreCase("refresh") && args.length == 2) {
-                if (!player.isOp()) return true;
-                refreshShop(player, args[1]);
-            } else if (args[0].equalsIgnoreCase("create") && args.length == 3) {
-                if (!player.isOp()) return true;
-                createShop(player, args);
-            } else if (args[0].equalsIgnoreCase("delete") && args.length == 2) {
-                if (!player.isOp()) return true;
-                deleteShop(player, args[1]);
-            } else if (args[0].equalsIgnoreCase("costs") && args.length == 1) {
+                break;
+            case "refresh":
+                if (args.length != 2) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) refreshShop(sender, args[1]);
+                break;
+            case "create":
+                if (args.length != 3) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) createShop(sender, args);
+                break;
+            case "delete":
+                if (args.length != 2) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) deleteShop(sender, args[1]);
+                break;
+            case "costs":
+                if (player == null) {
+                    sender.sendMessage(CSColor.color("&c该命令只能由玩家执行"));
+                    break;
+                }
                 sendCosts(player);
-            } else if (args[0].equalsIgnoreCase("cost") && args.length >= 2) {
-                if (!player.isOp()) return true;
-                handleCostCommand(player, args);
-            } else if (args[0].equalsIgnoreCase("givecost") && args.length == 4) {
-                if (!player.isOp()) return true;
-                handleGiveOrTake(player, args, true);
-            } else if (args[0].equalsIgnoreCase("takecost") && args.length == 4) {
-                if (!player.isOp()) return true;
-                handleGiveOrTake(player, args, false);
-            } else if (args[0].equalsIgnoreCase("upload") && args.length == 2) {
-                if (!player.isOp()) return true;
-                handleUpload(player, args[1]);
-            } else {
-                sendHelp(player, admin);
-            }
-            return true;
-        }
-
-        // Console
-        if (args.length >= 1 && args[0].equalsIgnoreCase("reload")) {
-            CSUtil.reloadConfig(sender);
-        } else if (args.length == 3 && args[0].equalsIgnoreCase("open")) {
-            Player target = Bukkit.getPlayer(args[2]);
-            if (target != null) openShop(target, args[1]);
-        } else if (args.length == 4 && args[0].equalsIgnoreCase("givecost")) {
-            handleGiveOrTake(sender, args, true);
-        } else if (args.length == 4 && args[0].equalsIgnoreCase("takecost")) {
-            handleGiveOrTake(sender, args, false);
-        } else {
-            sender.sendMessage(CSColor.color("&cUsage: /cshop reload|open|givecost|takecost"));
+                break;
+            case "cost":
+                if (args.length < 2) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) handleCostCommand(sender, args);
+                break;
+            case "givecost":
+                if (args.length != 4) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) handleGiveOrTake(sender, args, true);
+                break;
+            case "takecost":
+                if (args.length != 4) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) handleGiveOrTake(sender, args, false);
+                break;
+            case "upload":
+                if (args.length != 2) { sendHelp(sender, admin); break; }
+                if (requireAdmin(sender)) handleUpload(sender, args[1]);
+                break;
+            default:
+                sendHelp(sender, admin);
+                break;
         }
         return true;
     }
 
-    private void handleCostCommand(Player player, String[] args) {
+    private void handleCostCommand(CommandSender sender, String[] args) {
         if (args[1].equalsIgnoreCase("create") && args.length == 4) {
-            player.sendMessage(createCost(args[2], args[3])
+            sender.sendMessage(createCost(args[2], args[3])
                     ? langMap.getOrDefault("CostCreate", "")
                     : langMap.getOrDefault("CostCreateNull", ""));
         } else if (args[1].equalsIgnoreCase("delete") && args.length == 4) {
-            player.sendMessage(deleteCost(args[2], Boolean.parseBoolean(args[3]))
+            sender.sendMessage(deleteCost(args[2], Boolean.parseBoolean(args[3]))
                     ? langMap.getOrDefault("CostDelete", "")
                     : langMap.getOrDefault("CostDeleteNull", ""));
         } else if (args[1].equalsIgnoreCase("clear") && args.length == 3) {
             clearCost(args[2]);
-            player.sendMessage(langMap.getOrDefault("CostClear", ""));
+            sender.sendMessage(langMap.getOrDefault("CostClear", ""));
         } else if (args[1].equalsIgnoreCase("rename") && args.length == 4) {
-            player.sendMessage(renameCost(args[2], args[3])
+            sender.sendMessage(renameCost(args[2], args[3])
                     ? langMap.getOrDefault("CostRename", "")
                     : langMap.getOrDefault("CostRenameNull", ""));
         } else if (args[1].equalsIgnoreCase("list")) {
-            sendCostList(player);
+            sendCostList(sender);
         } else {
-            sendHelp(player, true);
+            sendHelp(sender, true);
         }
     }
 
@@ -239,54 +269,64 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
             sender.sendMessage(CSColor.color("&c数量必须是整数"));
             return;
         }
+        if (amount <= 0) {
+            sender.sendMessage(CSColor.color("&c数量必须是正整数"));
+            return;
+        }
         String message = give
                 ? giveCost(args[1], args[2], amount)
                 : delCost(args[1], args[2], amount);
         if (message != null) sender.sendMessage(message);
     }
 
-    private void handleUpload(Player player, String type) {
-        String pName = player.getName();
+    private void handleUpload(CommandSender sender, String type) {
+        if (!type.equalsIgnoreCase("shops") && !type.equalsIgnoreCase("playerdata")) {
+            sender.sendMessage(CSColor.color("&c用法: /cshop upload shops|playerdata"));
+            return;
+        }
+        if (sender instanceof Player) {
+            String key = sender.getName() + ":" + type.toLowerCase(Locale.ROOT);
+            long now = System.currentTimeMillis();
+            Long expire = uploadConfirm.get(key);
+            if (expire == null || now > expire) {
+                uploadConfirm.put(key, now + UPLOAD_CONFIRM_MS);
+                sender.sendMessage(CSColor.color("&a=============CustomShop============="));
+                if (type.equalsIgnoreCase("shops")) {
+                    sender.sendMessage(CSColor.color("&c警告:该功能会将本地商店与货币数据覆盖上传到数据库"));
+                } else {
+                    sender.sendMessage(CSColor.color("&c警告:该功能会将本地玩家货币数据覆盖上传到数据库"));
+                }
+                sender.sendMessage(CSColor.color("&c请在 30 秒内再次输入 &b/cshop upload " + type.toLowerCase(Locale.ROOT) + " &c确认执行上传"));
+                sender.sendMessage(CSColor.color("&a=============CustomShop============="));
+                return;
+            }
+            uploadConfirm.remove(key);
+        }
+        if (!enableMySQL) {
+            sender.sendMessage(CSColor.color("&c当前没有开启数据库功能!"));
+            return;
+        }
+        sender.sendMessage(CSColor.color("&e正在上传，请稍候..."));
         if (type.equalsIgnoreCase("shops")) {
-            if (!safetyLock.contains(pName)) {
-                player.sendMessage(CSColor.color("&a=============CustomShop============="));
-                player.sendMessage(CSColor.color("&c警告:该功能会将本地商店与货币数据覆盖上传到数据库"));
-                player.sendMessage(CSColor.color("&c再次输入 &b/cshop upload shops &c确认执行上传"));
-                player.sendMessage(CSColor.color("&a=============CustomShop============="));
-                safetyLock.add(pName);
-            } else {
-                safetyLock.remove(pName);
-                if (enableMySQL) {
-                    upLoadShopCostData();
-                    player.sendMessage(CSColor.color("&a上传完毕!"));
-                } else {
-                    player.sendMessage(CSColor.color("&c当前没有开启数据库功能!"));
-                }
-            }
-        } else if (type.equalsIgnoreCase("playerdata")) {
-            if (!safetyLock2.contains(pName)) {
-                player.sendMessage(CSColor.color("&a=============CustomShop============="));
-                player.sendMessage(CSColor.color("&c警告:该功能会将本地玩家货币数据覆盖上传到数据库"));
-                player.sendMessage(CSColor.color("&c再次输入 &b/cshop upload playerdata &c确认执行上传"));
-                player.sendMessage(CSColor.color("&a=============CustomShop============="));
-                safetyLock2.add(pName);
-            } else {
-                safetyLock2.remove(pName);
-                if (enableMySQL) {
-                    upLoadPlayerData();
-                    player.sendMessage(CSColor.color("&a上传完毕!"));
-                } else {
-                    player.sendMessage(CSColor.color("&c当前没有开启数据库功能!"));
-                }
-            }
+            HashMap<String, GuiShop> snapshot = new HashMap<>(customShops);
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                upLoadShopCostData(snapshot);
+                Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(CSColor.color("&a上传完毕!")));
+            });
+        } else {
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                upLoadPlayerData();
+                Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(CSColor.color("&a上传完毕!")));
+            });
         }
     }
 
     @Override
     public List<String> onTabComplete(@Nonnull CommandSender sender, @Nonnull Command command, @Nonnull String alias, @Nonnull String[] args) {
         if (!command.getName().equalsIgnoreCase("cshop")) return Collections.emptyList();
-        boolean admin = !(sender instanceof Player) || sender.isOp();
+        boolean admin = isAdmin(sender);
         List<String> base = new ArrayList<>();
+        String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "";
         if (args.length == 1) {
             base.add("open");
             base.add("costs");
@@ -302,19 +342,48 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
                 base.add("upload");
                 base.add("cost");
             }
-        } else if (args.length == 2 && admin) {
-            String sub = args[0].toLowerCase(Locale.ROOT);
-            if (sub.equals("open") || sub.equals("edit") || sub.equals("refresh") || sub.equals("delete")) {
-                base.addAll(getShops().keySet());
+        } else if (args.length == 2) {
+            if (sub.equals("open")) {
+                if (admin) {
+                    base.addAll(shopNames());
+                } else if (sender instanceof Player) {
+                    for (String name : shopNames()) {
+                        if (sender.hasPermission("customshop.open." + name)) base.add(name);
+                    }
+                }
+            } else if (admin) {
+                if (sub.equals("edit") || sub.equals("refresh") || sub.equals("delete")) {
+                    base.addAll(shopNames());
+                } else if (sub.equals("cost")) {
+                    base.add("list");
+                    base.add("create");
+                    base.add("rename");
+                    base.add("delete");
+                    base.add("clear");
+                } else if (sub.equals("upload")) {
+                    base.add("shops");
+                    base.add("playerdata");
+                } else if (sub.equals("givecost") || sub.equals("takecost")) {
+                    for (Player online : Bukkit.getOnlinePlayers()) base.add(online.getName());
+                }
+            }
+        } else if (args.length == 3 && admin) {
+            if (sub.equals("open")) {
+                for (Player online : Bukkit.getOnlinePlayers()) base.add(online.getName());
+            } else if (sub.equals("givecost") || sub.equals("takecost")) {
+                base.addAll(costMap.keySet());
             } else if (sub.equals("cost")) {
-                base.add("list");
-                base.add("create");
-                base.add("rename");
-                base.add("delete");
-                base.add("clear");
-            } else if (sub.equals("upload")) {
-                base.add("shops");
-                base.add("playerdata");
+                String action = args[1].toLowerCase(Locale.ROOT);
+                if (action.equals("rename") || action.equals("delete") || action.equals("clear")) {
+                    base.addAll(costMap.keySet());
+                }
+            } else if (sub.equals("create")) {
+                for (int line = 1; line <= 6; line++) base.add(String.valueOf(line));
+            }
+        } else if (args.length == 4 && admin) {
+            if (sub.equals("cost") && args[1].equalsIgnoreCase("delete")) {
+                base.add("true");
+                base.add("false");
             }
         }
         String prefix = args[args.length - 1].toLowerCase(Locale.ROOT);
@@ -325,8 +394,22 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
         return result;
     }
 
+    private Collection<String> shopNames() {
+        // Avoid hitting MySQL on the main thread during tab completion.
+        if (enableMySQL) return Collections.emptyList();
+        return customShops.keySet();
+    }
+
     @Override
     public void onDisable() {
+        // Persist any edit sessions that are still open before shutting down.
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            InventoryView view = online.getOpenInventory();
+            if (view != null && view.getTopInventory().getHolder() instanceof CSShopHolder holder
+                    && holder.getType() == CSShopHolder.Type.EDIT) {
+                online.closeInventory();
+            }
+        }
         if (!enableMySQL) {
             saveData();
             saveShops();

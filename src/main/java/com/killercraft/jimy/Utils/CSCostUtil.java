@@ -15,6 +15,7 @@ import static com.killercraft.jimy.MySQL.CustomShopDatabase.enableMySQL;
 public class CSCostUtil {
 
     public static String giveCost(String name, String costId, int i) {
+        if (i <= 0) return langMap.getOrDefault("CostLose", "");
         if (enableMySQL) {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 HashMap<String, Integer> costs = csb.selectPlayerData(name);
@@ -49,13 +50,9 @@ public class CSCostUtil {
     }
 
     public static boolean takeCost(String name, String costId, int i) {
-        if (i < 0) return false;
+        if (i <= 0) return false;
         if (enableMySQL) {
-            HashMap<String, Integer> costs = csb.selectPlayerData(name);
-            int balance = costs.getOrDefault(costId, 0);
-            if (balance < i) return false;
-            csb.updatePlayerCost(name, costId, balance - i);
-            return true;
+            return csb.takeCostAtomic(name, costId, i);
         }
         HashMap<String, Integer> pCosts = playerData.get(name);
         if (pCosts == null) return false;
@@ -72,6 +69,7 @@ public class CSCostUtil {
     }
 
     public static String delCost(String name, String costId, int i) {
+        if (i <= 0) return langMap.getOrDefault("CostLose", "");
         if (enableMySQL) {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 HashMap<String, Integer> costs = csb.selectPlayerData(name);

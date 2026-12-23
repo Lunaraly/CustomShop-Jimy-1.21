@@ -13,6 +13,7 @@ import static com.killercraft.jimy.CustomShop.economy;
 public class CSItemUtil {
 
     public static boolean checkItemNeed(String name, int need, Player player) {
+        if (need <= 0) return false;
         Inventory inv = player.getInventory();
         int i = 0;
         for (int slot = 0; slot < 36; slot++) {
@@ -28,6 +29,7 @@ public class CSItemUtil {
     }
 
     public static boolean checkIdNeed(String idSpec, int need, Player player) {
+        if (need <= 0) return false;
         Material material = resolveLegacyMaterial(idSpec);
         if (material == null) return false;
         Inventory inv = player.getInventory();
@@ -42,6 +44,7 @@ public class CSItemUtil {
     }
 
     public static void takeItemNeed(String name, int need, Player player) {
+        if (need <= 0) return;
         Inventory inv = player.getInventory();
         for (int i = 0; i < 36 && need > 0; i++) {
             ItemStack stack = inv.getItem(i);
@@ -61,6 +64,7 @@ public class CSItemUtil {
     }
 
     public static void takeIdNeed(String idSpec, int need, Player player) {
+        if (need <= 0) return;
         Material material = resolveLegacyMaterial(idSpec);
         if (material == null) return;
         Inventory inv = player.getInventory();
@@ -98,29 +102,29 @@ public class CSItemUtil {
     }
 
     public static boolean checkCostNeed(String costId, int need, Player player) {
-        return CSCostUtil.checkCost(player.getName(), costId) >= need;
+        return need > 0 && CSCostUtil.checkCost(player.getName(), costId) >= need;
     }
 
     public static boolean takeCostNeed(String costId, int need, Player player) {
-        return CSCostUtil.takeCost(player.getName(), costId, need);
+        return need > 0 && CSCostUtil.takeCost(player.getName(), costId, need);
     }
 
     public static boolean checkEcoNeed(int need, Player player) {
-        if (economy == null) return false;
+        if (need <= 0 || economy == null) return false;
         return economy.getBalance(player) >= need;
     }
 
     public static boolean takeEcoNeed(int need, Player player) {
-        if (economy == null) return false;
+        if (need <= 0 || economy == null) return false;
         EconomyResponse response = economy.withdrawPlayer(player, need);
         return response != null && response.transactionSuccess();
     }
 
     public static boolean checkPointNeed(int need, Player player) {
-        return PlayerPointsHook.isAvailable() && PlayerPointsHook.look(player.getUniqueId()) >= need;
+        return need > 0 && PlayerPointsHook.isAvailable() && PlayerPointsHook.look(player.getUniqueId()) >= need;
     }
 
     public static boolean takePointNeed(int need, Player player) {
-        return PlayerPointsHook.isAvailable() && PlayerPointsHook.take(player.getUniqueId(), need);
+        return need > 0 && PlayerPointsHook.isAvailable() && PlayerPointsHook.take(player.getUniqueId(), need);
     }
 }

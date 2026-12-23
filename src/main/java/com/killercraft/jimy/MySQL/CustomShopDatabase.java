@@ -214,6 +214,14 @@ public class CustomShopDatabase {
     }
 
     public HashMap<String, String> getCosts() {
+        HashMap<String, String> costs = loadCosts();
+        return costs == null ? new HashMap<>() : costs;
+    }
+
+    /**
+     * Loads all costs, or returns null when the query failed so callers can keep their cached data.
+     */
+    public HashMap<String, String> loadCosts() {
         HashMap<String, String> costs = new HashMap<>();
         try (Connection conn = getConnection();
              PreparedStatement statement = conn.prepareStatement("SELECT `costid`, `costname` FROM `costs`");
@@ -221,10 +229,11 @@ public class CustomShopDatabase {
             while (result.next()) {
                 costs.put(result.getString(1), toWord(result.getString(2)));
             }
+            return costs;
         } catch (SQLException e) {
             logError("MySQL select costs error", e);
+            return null;
         }
-        return costs;
     }
 
     public HashMap<String, Integer> selectPlayerData(String playerName) {
@@ -389,6 +398,36 @@ public class CustomShopDatabase {
             }
         } catch (SQLException e) {
             logError("MySQL update playerdata error", e);
+        }
+    }
+
+    /**
+     * Atomically deducts cost balance. Returns false when the player has insufficient balance,
+     * avoiding the check-then-act race of the old implementation.
+     */
+    public boolean takeCostAtomic(String playerName, String costId, int amount) {
+        if (amount <= 0) return false;
+        try (Connection conn = getConnection()) {
+            int updated;
+            try (PreparedStatement update = conn.prepareStatement(
+                    "UPDATE `playerdata` SET `costbal`=`costbal`-? WHERE `playername`=? AND `costid`=? AND `costbal`>=?")) {
+                update.setInt(1, amount);
+                update.setString(2, playerName);
+                update.setString(3, costId);
+                update.setInt(4, amount);
+                updated = update.executeUpdate();
+            }
+            if (updated <= 0) return false;
+            try (PreparedStatement delete = conn.prepareStatement(
+                    "DELETE FROM `playerdata` WHERE `playername`=? AND `costid`=? AND `costbal`<=0")) {
+                delete.setString(1, playerName);
+                delete.setString(2, costId);
+                delete.executeUpdate();
+            }
+            return true;
+        } catch (SQLException e) {
+            logError("MySQL atomic take cost error", e);
+            return false;
         }
     }
 }

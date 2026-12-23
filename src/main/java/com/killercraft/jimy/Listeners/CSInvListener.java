@@ -1,11 +1,13 @@
 package com.killercraft.jimy.Listeners;
 
 import com.killercraft.jimy.Manager.CSShopHolder;
+import com.killercraft.jimy.Utils.CSUtil;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
@@ -31,7 +33,8 @@ public class CSInvListener implements Listener {
 
         if (holder.getType() == CSShopHolder.Type.EDIT) {
             ClickType ct = event.getClick();
-            if (ct == ClickType.SHIFT_RIGHT || ct == ClickType.NUMBER_KEY || ct == ClickType.SHIFT_LEFT) {
+            if (ct == ClickType.SHIFT_RIGHT || ct == ClickType.NUMBER_KEY || ct == ClickType.SHIFT_LEFT
+                    || ct == ClickType.SWAP_OFFHAND || event.getAction() == InventoryAction.COLLECT_TO_CURSOR) {
                 event.setCancelled(true);
                 player.sendMessage(langMap.getOrDefault("NoShift", ""));
                 return;
@@ -48,14 +51,14 @@ public class CSInvListener implements Listener {
 
         event.setCancelled(true);
         if (event.getRawSlot() < 0 || event.getRawSlot() >= top.getSize()) return;
+        ItemStack current = event.getCurrentItem();
+        if (current == null || !current.hasItemMeta()) return;
         UUID uuid = player.getUniqueId();
-        if (invClickCooldownMap.containsKey(uuid)) {
+        if (invClickCooldownMap.containsKey(uuid) || !CSUtil.clickingPlayers.add(uuid)) {
             player.sendMessage(langMap.getOrDefault("NoClick", ""));
             return;
         }
         invClickCooldownMap.put(uuid, 3);
-        ItemStack current = event.getCurrentItem();
-        if (current == null || !current.hasItemMeta()) return;
         clickShop(holder.getShopName(), player, event.getRawSlot());
     }
 
@@ -94,7 +97,7 @@ public class CSInvListener implements Listener {
             ItemMeta meta = stack.getItemMeta();
             if (meta != null && meta.hasLore()) {
                 for (String lore : meta.getLore()) {
-                    if (lore != null && lore.startsWith("b") && lore.contains("~")) {
+                    if (lore != null && lore.startsWith("b~")) {
                         return true;
                     }
                 }
