@@ -9,6 +9,7 @@ import com.killercraft.jimy.Manager.PlayerPointsHook;
 import com.killercraft.jimy.MySQL.CustomShopDatabase;
 import com.killercraft.jimy.MySQL.CustomShopSQLUpdate;
 import com.killercraft.jimy.Runnables.CSInvCooldown;
+import com.killercraft.jimy.Runnables.CSMySQLRetryRunnable;
 import com.killercraft.jimy.Runnables.CSRefreshRunnable;
 import com.killercraft.jimy.Runnables.CSSaveDataRunnable;
 import com.killercraft.jimy.Utils.CSColor;
@@ -93,6 +94,9 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
         Bukkit.getScheduler().runTaskTimer(this, new CSSaveDataRunnable(), 6000, 6000);
         if (enableMySQL) {
             Bukkit.getScheduler().runTaskTimerAsynchronously(this, new CustomShopSQLUpdate(), 30, 30);
+        } else if (CustomShopDatabase.mysqlConfigured) {
+            // MySQL is configured but unreachable: retry every minute instead of staying on local data forever.
+            new CSMySQLRetryRunnable().runTaskTimer(this, 1200L, 1200L);
         }
         Bukkit.getScheduler().runTaskTimer(this, new CSInvCooldown(), 2, 2);
         Bukkit.getPluginManager().registerEvents(new CSInvListener(), this);
@@ -239,25 +243,43 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
     }
 
     private void handleCostCommand(CommandSender sender, String[] args) {
-        if (args[1].equalsIgnoreCase("create") && args.length == 4) {
-            sender.sendMessage(createCost(args[2], args[3])
+        String action = args[1].toLowerCase(Locale.ROOT);
+        if (action.equals("create") && args.length == 4) {
+            runCostAction(sender, () -> createCost(args[2], args[3])
                     ? langMap.getOrDefault("CostCreate", "")
                     : langMap.getOrDefault("CostCreateNull", ""));
-        } else if (args[1].equalsIgnoreCase("delete") && args.length == 4) {
-            sender.sendMessage(deleteCost(args[2], Boolean.parseBoolean(args[3]))
+        } else if (action.equals("delete") && args.length == 4) {
+            runCostAction(sender, () -> deleteCost(args[2], Boolean.parseBoolean(args[3]))
                     ? langMap.getOrDefault("CostDelete", "")
                     : langMap.getOrDefault("CostDeleteNull", ""));
-        } else if (args[1].equalsIgnoreCase("clear") && args.length == 3) {
-            clearCost(args[2]);
-            sender.sendMessage(langMap.getOrDefault("CostClear", ""));
-        } else if (args[1].equalsIgnoreCase("rename") && args.length == 4) {
-            sender.sendMessage(renameCost(args[2], args[3])
+        } else if (action.equals("clear") && args.length == 3) {
+            runCostAction(sender, () -> {
+                clearCost(args[2]);
+                return langMap.getOrDefault("CostClear", "");
+            });
+        } else if (action.equals("rename") && args.length == 4) {
+            runCostAction(sender, () -> renameCost(args[2], args[3])
                     ? langMap.getOrDefault("CostRename", "")
                     : langMap.getOrDefault("CostRenameNull", ""));
-        } else if (args[1].equalsIgnoreCase("list")) {
+        } else if (action.equals("list")) {
             sendCostList(sender);
         } else {
             sendHelp(sender, true);
+        }
+    }
+
+    /**
+     * Cost create/rename/delete/clear touch the database in MySQL mode; run them off the
+     * main thread and send the result back on the main thread.
+     */
+    private void runCostAction(CommandSender sender, java.util.function.Supplier<String> action) {
+        if (enableMySQL) {
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                String message = action.get();
+                Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(message));
+            });
+        } else {
+            sender.sendMessage(action.get());
         }
     }
 
@@ -310,13 +332,17 @@ public final class CustomShop extends org.bukkit.plugin.java.JavaPlugin implemen
         if (type.equalsIgnoreCase("shops")) {
             HashMap<String, GuiShop> snapshot = new HashMap<>(customShops);
             Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                upLoadShopCostData(snapshot);
-                Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(CSColor.color("&a上传完毕!")));
+                boolean ok = upLoadShopCostData(snapshot);
+                Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(ok
+                        ? CSColor.color("&a上传完毕!")
+                        : CSColor.color("&c上传失败，请查看控制台日志")));
             });
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                upLoadPlayerData();
-                Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(CSColor.color("&a上传完毕!")));
+                boolean ok = upLoadPlayerData();
+                Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(ok
+                        ? CSColor.color("&a上传完毕!")
+                        : CSColor.color("&c上传失败，请查看控制台日志")));
             });
         }
     }

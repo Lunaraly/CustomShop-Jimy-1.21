@@ -4,7 +4,10 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
+import static com.killercraft.jimy.ConfigManager.CSDataUtil.markPlayerDataDirty;
 import static com.killercraft.jimy.CustomShop.costMap;
 import static com.killercraft.jimy.CustomShop.csb;
 import static com.killercraft.jimy.CustomShop.langMap;
@@ -14,23 +17,38 @@ import static com.killercraft.jimy.MySQL.CustomShopDatabase.enableMySQL;
 
 public class CSCostUtil {
 
+    /**
+     * Balance cache for MySQL mode. PlaceholderAPI requests and purchase pre-checks read this
+     * cache instead of issuing a synchronous JDBC query on the main thread. It is filled on
+     * first access, updated on every write and refreshed periodically for online players.
+     */
+    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Integer>> mysqlCache =
+            new ConcurrentHashMap<>();
+
     public static String giveCost(String name, String costId, int i) {
+        return giveCost(name, costId, i, null);
+    }
+
+    public static String giveCost(String name, String costId, int i, Runnable onSuccess) {
         if (i <= 0) return langMap.getOrDefault("CostLose", "");
         if (enableMySQL) {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
                 HashMap<String, Integer> costs = csb.selectPlayerData(name);
                 HashMap<String, String> nowCosts = csb.getCosts();
-                String msg;
                 if (nowCosts.containsKey(costId)) {
                     int old = costs.getOrDefault(costId, 0);
-                    csb.updatePlayerCost(name, costId, old + i);
-                    msg = langMap.getOrDefault("AddCost", "")
+                    int newBalance = old + i;
+                    csb.updatePlayerCost(name, costId, newBalance);
+                    putCache(name, costId, newBalance);
+                    sendToPlayer(name, langMap.getOrDefault("AddCost", "")
                             .replace("<cost>", nowCosts.get(costId))
-                            .replace("<value>", String.valueOf(old + i));
+                            .replace("<value>", String.valueOf(newBalance)));
+                    if (onSuccess != null) {
+                        Bukkit.getScheduler().runTask(plugin, onSuccess);
+                    }
                 } else {
-                    msg = langMap.getOrDefault("CostLose", "");
+                    sendToPlayer(name, langMap.getOrDefault("CostLose", ""));
                 }
-                sendToPlayer(name, msg);
             });
             return null;
         }
@@ -44,6 +62,8 @@ public class CSCostUtil {
         } else {
             pCosts.put(costId, newBalance);
         }
+        markPlayerDataDirty();
+        if (onSuccess != null) onSuccess.run();
         return langMap.getOrDefault("AddCost", "")
                 .replace("<cost>", costMap.get(costId))
                 .replace("<value>", String.valueOf(newBalance));
@@ -52,7 +72,11 @@ public class CSCostUtil {
     public static boolean takeCost(String name, String costId, int i) {
         if (i <= 0) return false;
         if (enableMySQL) {
-            return csb.takeCostAtomic(name, costId, i);
+            if (csb.takeCostAtomic(name, costId, i)) {
+                decrementCache(name, costId, i);
+                return true;
+            }
+            return false;
         }
         HashMap<String, Integer> pCosts = playerData.get(name);
         if (pCosts == null) return false;
@@ -65,6 +89,7 @@ public class CSCostUtil {
         } else {
             pCosts.put(costId, left);
         }
+        markPlayerDataDirty();
         return true;
     }
 
@@ -79,6 +104,7 @@ public class CSCostUtil {
                     int old = costs.getOrDefault(costId, 0);
                     int left = Math.max(0, old - i);
                     csb.updatePlayerCost(name, costId, left);
+                    putCache(name, costId, left);
                     msg = langMap.getOrDefault("DelCost", "")
                             .replace("<cost>", nowCosts.get(costId))
                             .replace("<value>", String.valueOf(left));
@@ -100,6 +126,7 @@ public class CSCostUtil {
             } else {
                 pCosts.put(costId, left);
             }
+            markPlayerDataDirty();
         }
         return langMap.getOrDefault("DelCost", "")
                 .replace("<cost>", costMap.get(costId))
@@ -108,10 +135,79 @@ public class CSCostUtil {
 
     public static int checkCost(String name, String costId) {
         if (enableMySQL) {
-            return csb.selectPlayerData(name).getOrDefault(costId, 0);
+            ConcurrentHashMap<String, Integer> cached = mysqlCache.get(name);
+            if (cached == null) {
+                cached = loadIntoCache(name);
+            }
+            return cached == null ? 0 : cached.getOrDefault(costId, 0);
         }
         HashMap<String, Integer> pCosts = playerData.get(name);
         return pCosts == null ? 0 : pCosts.getOrDefault(costId, 0);
+    }
+
+    /**
+     * Loads a single player's balances into the cache (used by first access and by the
+     * periodic online-player refresh). May be called from async threads.
+     */
+    public static void refreshCache(String name) {
+        if (!enableMySQL || csb == null) return;
+        loadIntoCache(name);
+    }
+
+    /**
+     * Refreshes the cached balances of the given players. Called from the async SQL update task.
+     */
+    public static void refreshCache(List<String> names) {
+        if (!enableMySQL || csb == null || names == null) return;
+        for (String name : names) {
+            if (name != null) loadIntoCache(name);
+        }
+    }
+
+    private static ConcurrentHashMap<String, Integer> loadIntoCache(String name) {
+        HashMap<String, Integer> loaded = csb.loadPlayerData(name);
+        if (loaded == null) {
+            // Query failed: keep whatever we had instead of reporting a zero balance.
+            return mysqlCache.get(name);
+        }
+        ConcurrentHashMap<String, Integer> fresh = new ConcurrentHashMap<>(loaded);
+        mysqlCache.put(name, fresh);
+        return fresh;
+    }
+
+    private static void putCache(String name, String costId, int balance) {
+        ConcurrentHashMap<String, Integer> map = mysqlCache.computeIfAbsent(name, k -> new ConcurrentHashMap<>());
+        if (balance <= 0) {
+            map.remove(costId);
+        } else {
+            map.put(costId, balance);
+        }
+    }
+
+    private static void decrementCache(String name, String costId, int amount) {
+        ConcurrentHashMap<String, Integer> map = mysqlCache.get(name);
+        if (map == null) return;
+        map.computeIfPresent(costId, (k, value) -> {
+            int left = value - amount;
+            return left > 0 ? left : null;
+        });
+    }
+
+    /**
+     * Drops every cached balance of a cost (used after cost delete/clear).
+     */
+    public static void clearCostCache(String costId) {
+        for (ConcurrentHashMap<String, Integer> map : mysqlCache.values()) {
+            map.remove(costId);
+        }
+    }
+
+    public static void clearPlayerCache(String name) {
+        mysqlCache.remove(name);
+    }
+
+    public static void clearAllCache() {
+        mysqlCache.clear();
     }
 
     private static void sendToPlayer(String name, String msg) {

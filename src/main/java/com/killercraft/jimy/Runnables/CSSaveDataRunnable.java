@@ -10,9 +10,10 @@ public class CSSaveDataRunnable implements Runnable {
     public void run() {
         day = currentDay();
         if (!enableMySQL) {
-            saveData();
-            saveShops();
-            saveRefresh();
+            // Only write files that actually changed since the last save.
+            saveDataIfDirty();
+            saveShopsIfDirty();
+            saveRefreshIfDirty();
         }
     }
 }

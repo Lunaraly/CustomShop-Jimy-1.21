@@ -1,4 +1,4 @@
-# CustomShop 2.0.1（Minecraft 1.21 ~ 26.4.x 适配版）
+# CustomShop 2.0.2（Minecraft 1.21 ~ 26.4.x 适配版）
 
 原始项目：https://github.com/JimySpirits/CustomShop （作者 Jimy_Spirits）
 
@@ -58,7 +58,18 @@
    - 规则前缀严格匹配 `b~` / `m~` / `s~`，不再误伤普通描述文本；
    - 新增 `customshop.admin` 权限节点（默认 OP），管理命令支持控制台与权限插件，TAB 补全更完整；
    - PAPI 占位符支持带下划线的货币 id；关服前自动保存仍打开的编辑界面；`/cshop upload` 改为异步并带 30 秒确认窗口。
-10. **命令增强与补全**
+10. **2.0.2 性能与稳定性改进**
+    - 内置 MySQL JDBC 驱动（mysql-connector-j 8.4.0 已打包进 jar），无需再手动把驱动放入服务端；
+    - 数据库连接改为有界连接池复用（`connectTimeout=5000`、`socketTimeout=15000`），不再每次查询新建连接；
+    - MySQL 模式下减少主线程查库：点击购买时异步预取商店与玩家余额、预检不再查库，扣款仍为单条原子 UPDATE；`/cshop cost create|rename|delete|clear` 命令异步执行；PAPI 余额读取内存缓存（首次加载、写入即时更新、每 15 秒刷新在线玩家）；
+    - `GuiShop` 的库存改为惰性创建，异步线程从 `ResultSet` 构造商店时不再调用 `Bukkit.createInventory`；
+    - `/cshop upload shops|playerdata` 改为单事务批量写入（失败回滚），同时上传刷新记录；
+    - 定时保存改为脏标记，只写有改动的文件；YAML 写入采用「临时文件 + 原子替换」，避免写坏文件；
+    - `playerdata.yml` 保存/加载不再丢弃 `config.yml` 中暂时缺失的货币余额；
+    - 创建商店时禁止名称包含 `.`（避免破坏 YAML 路径）；
+    - 颜色码支持 `&#RRGGBB` 十六进制写法；
+    - MySQL 启动连接失败时输出 SEVERE 告警并回退本地数据，之后每分钟自动重试，连接恢复后自动切换到数据库。
+11. **命令增强与补全**
    - 原单命令 `/cshop` 扩展为 `help | reload | list | open <商店> [玩家] | edit <商店> | refresh | create <商店> <行数1-6> | delete <商店> | costs | cost list|create|rename|delete|clear | givecost | takecost | upload shops|playerdata`，并带 TAB 补全；
    - 控制台可用 `reload` / `open` / `givecost` / `takecost`；
    - 打开商店会校验 `customshop.open.<商店名>` 权限（无权限发送 `NoPermission` 提示）。

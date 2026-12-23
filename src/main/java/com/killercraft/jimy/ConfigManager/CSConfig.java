@@ -3,6 +3,7 @@ package com.killercraft.jimy.ConfigManager;
 import com.killercraft.jimy.CustomShop;
 import com.killercraft.jimy.MySQL.CustomShopDatabase;
 import com.killercraft.jimy.Utils.CSColor;
+import com.killercraft.jimy.Utils.CSCostUtil;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 
@@ -50,7 +51,13 @@ public class CSConfig {
         day = currentDay();
 
         enableMySQL = false;
-        if (config.getBoolean("MySQL", false)) {
+        boolean mysqlEnabled = config.getBoolean("MySQL", false);
+        CustomShopDatabase.mysqlConfigured = mysqlEnabled;
+        if (csb != null) {
+            csb.closePool();
+            csb = null;
+        }
+        if (mysqlEnabled) {
             CustomShopDatabase database = new CustomShopDatabase();
             database.host = config.getString("MySQLHost");
             database.port = config.getString("MySQLPort");
@@ -58,7 +65,7 @@ public class CSConfig {
             database.password = config.getString("MySQLPassword");
             database.databaseName = config.getString("MySQLDatabase");
             try (Connection connection = database.getConnection()) {
-                if (connection != null) {
+                if (connection != null && connection.isValid(3)) {
                     csb = database;
                     database.createCostsTable();
                     database.createPlayerDataTable();
@@ -67,13 +74,47 @@ public class CSConfig {
                     enableMySQL = true;
                 }
             } catch (SQLException e) {
-                e.printStackTrace();
                 enableMySQL = false;
+                if (CustomShop.plugin != null) {
+                    CustomShop.plugin.getLogger().severe("MySQL connection failed (" + e.getMessage()
+                            + "). Falling back to local YAML data; retrying every minute.");
+                }
+            }
+            if (!enableMySQL) {
+                database.closePool();
             }
         }
+        CSCostUtil.clearAllCache();
         loadData();
         loadShops();
         loadRefresh();
+    }
+
+    /**
+     * Tests the MySQL connection using the current config.yml without switching storage.
+     * Called from the async retry task while the plugin is running on local data.
+     */
+    public static boolean tryReconnect() {
+        try {
+            File file = new File(CustomShop.root, "config.yml");
+            FileConfiguration config = load(file);
+            if (!config.getBoolean("MySQL", false)) return false;
+            CustomShopDatabase database = new CustomShopDatabase();
+            database.host = config.getString("MySQLHost");
+            database.port = config.getString("MySQLPort");
+            database.username = config.getString("MySQLUsername");
+            database.password = config.getString("MySQLPassword");
+            database.databaseName = config.getString("MySQLDatabase");
+            try (Connection connection = database.getConnection()) {
+                return connection != null && connection.isValid(3);
+            } catch (SQLException e) {
+                return false;
+            } finally {
+                database.closePool();
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     public static FileConfiguration load(File file) {

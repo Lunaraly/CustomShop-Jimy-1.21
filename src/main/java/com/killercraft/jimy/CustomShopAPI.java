@@ -11,6 +11,7 @@ import java.util.Iterator;
 import java.util.Map;
 
 import static com.killercraft.jimy.ConfigManager.CSConfig.load;
+import static com.killercraft.jimy.ConfigManager.CSDataUtil.markPlayerDataDirty;
 import static com.killercraft.jimy.CustomShop.*;
 import static com.killercraft.jimy.MySQL.CustomShopDatabase.enableMySQL;
 
@@ -52,7 +53,13 @@ public class CustomShopAPI {
             }
             return false;
         }
-        return csb.insertNewCost(costId, costName);
+        boolean created = csb.insertNewCost(costId, costName);
+        if (created) {
+            HashMap<String, String> copy = new HashMap<>(costMap);
+            copy.put(costId, costName);
+            costMap = copy;
+        }
+        return created;
     }
 
     public static boolean renameCost(String costId, String costName) {
@@ -72,7 +79,13 @@ public class CustomShopAPI {
             }
             return false;
         }
-        return csb.updateCost(costId, costName);
+        boolean updated = csb.updateCost(costId, costName);
+        if (updated) {
+            HashMap<String, String> copy = new HashMap<>(costMap);
+            copy.put(costId, costName);
+            costMap = copy;
+        }
+        return updated;
     }
 
     public static boolean deleteCost(String costId, boolean clear) {
@@ -93,7 +106,14 @@ public class CustomShopAPI {
             return false;
         }
         if (clear) csb.clearCost(costId);
-        return csb.deleteCosts(costId);
+        boolean deleted = csb.deleteCosts(costId);
+        if (deleted) {
+            HashMap<String, String> copy = new HashMap<>(costMap);
+            copy.remove(costId);
+            costMap = copy;
+            CSCostUtil.clearCostCache(costId);
+        }
+        return deleted;
     }
 
     public static void clearCost(String costId) {
@@ -107,8 +127,10 @@ public class CustomShopAPI {
                     it1.remove();
                 }
             }
+            markPlayerDataDirty();
         } else {
             csb.clearCost(costId);
+            CSCostUtil.clearCostCache(costId);
         }
     }
 

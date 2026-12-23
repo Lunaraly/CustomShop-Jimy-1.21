@@ -3,6 +3,10 @@ package com.killercraft.jimy.MySQL;
 import com.killercraft.jimy.CustomShop;
 import com.killercraft.jimy.Manager.GuiShop;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -12,30 +16,160 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 
 import static com.killercraft.jimy.MySQL.CSUnicodeUtil.toUnicode;
 import static com.killercraft.jimy.MySQL.CSUnicodeUtil.toWord;
 
 /**
- * MySQL storage backend. Every query now closes its connection/statement/result set
- * (the old implementation leaked connections on every successful call) and uses
- * prepared statements instead of string concatenation.
+ * MySQL storage backend.
+ *
+ * <p>All queries use try-with-resources and prepared statements, and connections are
+ * borrowed from a small pool instead of opening a brand new TCP connection per query.
+ * Callers keep using {@code try (Connection conn = getConnection())}: the returned
+ * connection is a proxy whose {@code close()} returns the real connection to the pool.</p>
  */
 public class CustomShopDatabase {
     public static boolean enableMySQL = false;
+    /** True when config.yml enables MySQL, even if the initial connection attempt failed. */
+    public static boolean mysqlConfigured = false;
+
+    private static final int POOL_SIZE = 8;
+    private static final String DRIVER_URL_PARAMS =
+            "?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=UTF-8&useUnicode=true"
+                    + "&connectTimeout=5000&socketTimeout=15000";
+
     private final String type = "MySQL";
+    private final BlockingQueue<Connection> pool = new ArrayBlockingQueue<>(POOL_SIZE);
+
     public String host;
     public String port;
     public String databaseName;
     public String username;
     public String password;
 
-    public Connection getConnection() throws SQLException {
+    /**
+     * Creates a raw (unpooled) connection. Used internally and by the startup connectivity check.
+     */
+    private Connection createConnection() throws SQLException {
         String encodedDb = URLEncoder.encode(databaseName == null ? "" : databaseName, StandardCharsets.UTF_8)
                 .replace("+", "%20");
         String jdbcURL = "jdbc:" + type.toLowerCase() + "://" + host + ":" + port + "/" + encodedDb
-                + "?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=UTF-8&useUnicode=true";
+                + DRIVER_URL_PARAMS;
         return DriverManager.getConnection(jdbcURL, username, password);
+    }
+
+    /**
+     * Borrows a pooled connection. The returned proxy returns the underlying connection
+     * to the pool when closed, so existing try-with-resources call sites keep working.
+     */
+    public Connection getConnection() throws SQLException {
+        Connection real = borrow();
+        return (Connection) Proxy.newProxyInstance(
+                CustomShopDatabase.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                new PooledConnectionHandler(real));
+    }
+
+    private Connection borrow() throws SQLException {
+        Connection candidate;
+        while ((candidate = pool.poll()) != null) {
+            if (isUsable(candidate)) {
+                return candidate;
+            }
+            closeQuietly(candidate);
+        }
+        return createConnection();
+    }
+
+    private void release(Connection real) {
+        if (real == null) return;
+        try {
+            if (real.isClosed()) return;
+            if (!real.getAutoCommit()) {
+                try {
+                    real.rollback();
+                } catch (SQLException ignored) {
+                }
+                try {
+                    real.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                }
+            }
+            if (!pool.offer(real)) {
+                closeQuietly(real);
+            }
+        } catch (SQLException e) {
+            closeQuietly(real);
+        }
+    }
+
+    private boolean isUsable(Connection connection) {
+        try {
+            return !connection.isClosed() && connection.isValid(1);
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    private void closeQuietly(Connection connection) {
+        try {
+            if (connection != null) connection.close();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    /**
+     * Closes all idle connections in the pool (used when reloading the database configuration).
+     */
+    public void closePool() {
+        Connection connection;
+        while ((connection = pool.poll()) != null) {
+            closeQuietly(connection);
+        }
+    }
+
+    private final class PooledConnectionHandler implements InvocationHandler {
+        private final Connection real;
+        private boolean released;
+
+        private PooledConnectionHandler(Connection real) {
+            this.real = real;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            String name = method.getName();
+            if (name.equals("close")) {
+                if (!released) {
+                    released = true;
+                    release(real);
+                }
+                return null;
+            }
+            if (name.equals("isClosed")) {
+                return released || real.isClosed();
+            }
+            if (name.equals("equals")) {
+                return proxy == args[0];
+            }
+            if (name.equals("hashCode")) {
+                return System.identityHashCode(proxy);
+            }
+            if (name.equals("toString")) {
+                return "CustomShopPooledConnection[" + real + "]";
+            }
+            if (released) {
+                throw new SQLException("Connection is already closed");
+            }
+            try {
+                return method.invoke(real, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        }
     }
 
     private void logError(String message, SQLException e) {
@@ -237,6 +371,15 @@ public class CustomShopDatabase {
     }
 
     public HashMap<String, Integer> selectPlayerData(String playerName) {
+        HashMap<String, Integer> data = loadPlayerData(playerName);
+        return data == null ? new HashMap<>() : data;
+    }
+
+    /**
+     * Loads a player's balances, or returns null when the query failed so callers can
+     * distinguish "no rows" from "database error" and keep their cached values.
+     */
+    public HashMap<String, Integer> loadPlayerData(String playerName) {
         HashMap<String, Integer> costs = new HashMap<>();
         try (Connection conn = getConnection();
              PreparedStatement statement = conn.prepareStatement(
@@ -247,10 +390,11 @@ public class CustomShopDatabase {
                     costs.put(result.getString(1), result.getInt(2));
                 }
             }
+            return costs;
         } catch (SQLException e) {
             logError("MySQL select playerdata error", e);
+            return null;
         }
-        return costs;
     }
 
     public HashMap<String, HashMap<String, Integer>> selectAllPlayerData() {
@@ -427,6 +571,127 @@ public class CustomShopDatabase {
             return true;
         } catch (SQLException e) {
             logError("MySQL atomic take cost error", e);
+            return false;
+        }
+    }
+
+    /**
+     * Replaces all shop/refresh/cost rows in a single transaction, so a failure midway
+     * no longer leaves the database half-empty after the old TRUNCATE-based upload.
+     */
+    public boolean replaceShopData(Map<String, GuiShop> shops, Map<String, Integer> refresh,
+                                   Map<String, String> costs) {
+        try (Connection conn = getConnection()) {
+            boolean oldAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (Statement statement = conn.createStatement()) {
+                    statement.executeUpdate("DELETE FROM `shops`");
+                    statement.executeUpdate("DELETE FROM `refreshshops`");
+                }
+                if (shops != null && !shops.isEmpty()) {
+                    try (PreparedStatement insert = conn.prepareStatement(
+                            "INSERT INTO `shops` (`shopname`, `shopline`, `shopitems`) VALUES (?,?,?)")) {
+                        for (GuiShop gs : shops.values()) {
+                            insert.setString(1, toUnicode(gs.getShopName()));
+                            insert.setInt(2, gs.getLine());
+                            insert.setString(3, gs.getItemsString());
+                            insert.addBatch();
+                        }
+                        insert.executeBatch();
+                    }
+                }
+                if (refresh != null && !refresh.isEmpty()) {
+                    try (PreparedStatement insert = conn.prepareStatement(
+                            "INSERT INTO `refreshshops` (`shopname`, `day`) VALUES (?,?)")) {
+                        for (Map.Entry<String, Integer> entry : refresh.entrySet()) {
+                            insert.setString(1, toUnicode(entry.getKey()));
+                            insert.setInt(2, entry.getValue() == null ? 0 : entry.getValue());
+                            insert.addBatch();
+                        }
+                        insert.executeBatch();
+                    }
+                }
+                if (costs != null && !costs.isEmpty()) {
+                    try (PreparedStatement upsert = conn.prepareStatement(
+                            "INSERT INTO `costs` (`costid`, `costname`) VALUES (?,?) "
+                                    + "ON DUPLICATE KEY UPDATE `costname`=VALUES(`costname`)")) {
+                        for (Map.Entry<String, String> entry : costs.entrySet()) {
+                            upsert.setString(1, entry.getKey());
+                            upsert.setString(2, toUnicode(entry.getValue()));
+                            upsert.addBatch();
+                        }
+                        upsert.executeBatch();
+                    }
+                }
+                conn.commit();
+                return true;
+            } catch (SQLException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
+            } finally {
+                try {
+                    conn.setAutoCommit(oldAutoCommit);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            logError("MySQL upload shop data error", e);
+            return false;
+        }
+    }
+
+    /**
+     * Replaces all player balances in a single transaction.
+     */
+    public boolean replacePlayerData(Map<String, ? extends Map<String, Integer>> data) {
+        try (Connection conn = getConnection()) {
+            boolean oldAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (Statement statement = conn.createStatement()) {
+                    statement.executeUpdate("DELETE FROM `playerdata`");
+                }
+                if (data != null && !data.isEmpty()) {
+                    try (PreparedStatement insert = conn.prepareStatement(
+                            "INSERT INTO `playerdata` (`playername`, `costid`, `costbal`) VALUES (?,?,?)")) {
+                        int batched = 0;
+                        for (Map.Entry<String, ? extends Map<String, Integer>> playerEntry : data.entrySet()) {
+                            Map<String, Integer> costs = playerEntry.getValue();
+                            if (costs == null) continue;
+                            for (Map.Entry<String, Integer> costEntry : costs.entrySet()) {
+                                Integer bal = costEntry.getValue();
+                                if (bal == null || bal <= 0) continue;
+                                insert.setString(1, playerEntry.getKey());
+                                insert.setString(2, costEntry.getKey());
+                                insert.setInt(3, bal);
+                                insert.addBatch();
+                                batched++;
+                                if (batched % 500 == 0) insert.executeBatch();
+                            }
+                        }
+                        insert.executeBatch();
+                    }
+                }
+                conn.commit();
+                return true;
+            } catch (SQLException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
+            } finally {
+                try {
+                    conn.setAutoCommit(oldAutoCommit);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            logError("MySQL upload playerdata error", e);
             return false;
         }
     }

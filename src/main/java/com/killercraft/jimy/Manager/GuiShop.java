@@ -27,8 +27,8 @@ public class GuiShop {
     private int line;
     private HashMap<Integer, ItemStack> items;
     private String shopName;
-    private final Inventory shopInv;
-    private final CSShopHolder shopHolder;
+    private Inventory shopInv;
+    private CSShopHolder shopHolder;
     private Inventory editInv;
     private CSShopHolder editHolder;
 
@@ -36,9 +36,6 @@ public class GuiShop {
         this.line = line;
         this.shopName = shopName;
         this.items = new HashMap<>();
-        this.shopHolder = new CSShopHolder(shopName, CSShopHolder.Type.SHOP);
-        this.shopInv = Bukkit.createInventory(shopHolder, line * 9, CSColor.color(toWord(shopName)));
-        this.shopHolder.setInventory(shopInv);
     }
 
     public GuiShop(ResultSet result) throws SQLException {
@@ -49,9 +46,17 @@ public class GuiShop {
         if (itemStrings != null && !itemStrings.isEmpty()) {
             atStringsSetItems(itemStrings);
         }
-        this.shopHolder = new CSShopHolder(shopName, CSShopHolder.Type.SHOP);
-        this.shopInv = Bukkit.createInventory(shopHolder, line * 9, CSColor.color(toWord(shopName)));
-        this.shopHolder.setInventory(shopInv);
+    }
+
+    /**
+     * The inventory is created lazily on the main thread: GuiShop instances are also built
+     * from ResultSet on async MySQL threads, and Bukkit.createInventory must not run there.
+     */
+    private void ensureShopInv() {
+        if (shopInv != null) return;
+        if (shopHolder == null) shopHolder = new CSShopHolder(shopName, CSShopHolder.Type.SHOP);
+        shopInv = Bukkit.createInventory(shopHolder, Math.max(9, line * 9), CSColor.color(toWord(shopName)));
+        shopHolder.setInventory(shopInv);
     }
 
     public void atStringsSetItems(String itemDatas) {
@@ -97,6 +102,7 @@ public class GuiShop {
     }
 
     public void openShop(Player player) {
+        ensureShopInv();
         player.openInventory(shopInv);
     }
 
@@ -168,7 +174,8 @@ public class GuiShop {
     }
 
     public void closeAllInv(String message) {
-        List<HumanEntity> viewers = new ArrayList<>(shopInv.getViewers());
+        if (shopInv == null && editInv == null) return;
+        List<HumanEntity> viewers = shopInv == null ? new ArrayList<>() : new ArrayList<>(shopInv.getViewers());
         if (editInv != null) {
             for (HumanEntity he : new ArrayList<>(editInv.getViewers())) {
                 if (!viewers.contains(he)) viewers.add(he);
@@ -184,6 +191,7 @@ public class GuiShop {
     }
 
     public Inventory getShopInventory() {
+        ensureShopInv();
         return shopInv;
     }
 
@@ -299,10 +307,12 @@ public class GuiShop {
     }
 
     public void refreshItems() {
+        ensureShopInv();
         shopInv.clear();
+        int size = line * 9;
         for (Map.Entry<Integer, ItemStack> entry : items.entrySet()) {
             Integer slot = entry.getKey();
-            if (slot == null || slot < 0 || slot >= shopInv.getSize()) continue;
+            if (slot == null || slot < 0 || slot >= size) continue;
             shopInv.setItem(slot, formatItem(entry.getValue()));
         }
     }

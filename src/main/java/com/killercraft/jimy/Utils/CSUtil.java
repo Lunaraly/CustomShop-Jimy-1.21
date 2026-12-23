@@ -117,14 +117,17 @@ public class CSUtil {
                     int rday = refreshShops.get(shopName);
                     if (day != rday) {
                         refreshShops.put(shopName, day);
+                        markRefreshDirty();
                         refresh = true;
                     }
                 } else {
                     refreshShops.put(shopName, day);
+                    markRefreshDirty();
                     refresh = true;
                 }
                 if (refresh) {
                     gs.refresh();
+                    markShopsDirty();
                 }
                 gs.refreshItems();
                 gs.openShop(player);
@@ -192,14 +195,17 @@ public class CSUtil {
                     int rday = refreshShops.get(shopName);
                     if (day != rday) {
                         refreshShops.put(shopName, day);
+                        markRefreshDirty();
                         refresh = true;
                     }
                 } else {
                     refreshShops.put(shopName, day);
+                    markRefreshDirty();
                     refresh = true;
                 }
                 if (refresh) {
                     gs.refresh();
+                    markShopsDirty();
                 }
                 gs.refreshItems();
                 sender.sendMessage(msg("ShopRefresh"));
@@ -245,6 +251,10 @@ public class CSUtil {
         String shopName = color(args[1]);
         if (line < 1 || line > 6) {
             sender.sendMessage(msg("LineNull"));
+            return;
+        }
+        if (shopName.contains(".")) {
+            sender.sendMessage(CSColor.color("&c商店名不能包含 \".\""));
             return;
         }
         if (!enableMySQL) {
@@ -369,35 +379,34 @@ public class CSUtil {
         }
     }
 
-    public static void upLoadShopCostData() {
-        upLoadShopCostData(new HashMap<>(customShops));
+    public static boolean upLoadShopCostData() {
+        return upLoadShopCostData(new HashMap<>(customShops));
     }
 
-    public static void upLoadShopCostData(Map<String, GuiShop> shops) {
-        if (shops.size() >= 1) {
-            csb.deleteAllShop();
-            csb.deleteAllRefresh();
-            for (GuiShop gs : shops.values()) {
-                csb.insertShop(gs);
-            }
-        }
+    /**
+     * Uploads local shops/refresh/costs to MySQL inside a single transaction, so a failure
+     * midway can no longer leave the tables emptied by the old TRUNCATE-based approach.
+     */
+    public static boolean upLoadShopCostData(Map<String, GuiShop> shops) {
         File file = new File(root, "config.yml");
         FileConfiguration config = load(file);
         ConfigurationSection costs = config.getConfigurationSection("Costs");
         HashMap<String, String> thisCosts = new HashMap<>();
         if (costs != null) {
             for (String temp : costs.getKeys(false)) {
-                thisCosts.put(temp, CSColor.color(costs.getString(temp)));
+                String value = costs.getString(temp);
+                if (value != null) thisCosts.put(temp, CSColor.color(value));
             }
         }
-        HashMap<String, String> sqlCosts = csb.getCosts();
-        for (String costId : thisCosts.keySet()) {
-            if (sqlCosts.containsKey(costId)) deleteCost(costId, false);
-            csb.insertNewCost(costId, thisCosts.get(costId));
+        boolean ok = csb.replaceShopData(shops, new HashMap<>(refreshShops), thisCosts);
+        if (ok) {
+            HashMap<String, String> latest = csb.loadCosts();
+            if (latest != null) costMap = latest;
         }
+        return ok;
     }
 
-    public static void upLoadPlayerData() {
+    public static boolean upLoadPlayerData() {
         File file = new File(root, "playerdata.yml");
         FileConfiguration data = load(file);
         HashMap<String, HashMap<String, Integer>> playerCostsMap = new HashMap<>();
@@ -410,15 +419,7 @@ public class CSUtil {
             }
             playerCostsMap.put(temp, playerCost);
         }
-        if (playerCostsMap.size() >= 1) {
-            csb.deleteAllPlayerData();
-            for (String name : playerCostsMap.keySet()) {
-                HashMap<String, Integer> nowCosts = playerCostsMap.get(name);
-                for (String costId : nowCosts.keySet()) {
-                    csb.insertCost(name, costId, nowCosts.get(costId));
-                }
-            }
-        }
+        return csb.replacePlayerData(playerCostsMap);
     }
 
     public static void closeAllPlayerCustomShop(String shopName, String type) {
@@ -474,7 +475,7 @@ public class CSUtil {
                     player.sendMessage(msg("NoShop"));
                     return;
                 }
-                handleClick(gs, player, slot, false);
+                handleClick(gs, player, slot, false, null);
             } finally {
                 clickingPlayers.remove(player.getUniqueId());
             }
@@ -488,9 +489,12 @@ public class CSUtil {
                     });
                     return;
                 }
+                // Preload balances off the main thread so the purchase pre-check does not
+                // issue a synchronous JDBC query while handling the click.
+                HashMap<String, Integer> balances = csb.loadPlayerData(player.getName());
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     try {
-                        handleClick(gs, player, slot, true);
+                        handleClick(gs, player, slot, true, balances);
                     } finally {
                         clickingPlayers.remove(player.getUniqueId());
                     }
@@ -508,7 +512,8 @@ public class CSUtil {
         }
     }
 
-    private static void handleClick(GuiShop gs, Player player, int slot, boolean mysql) {
+    private static void handleClick(GuiShop gs, Player player, int slot, boolean mysql,
+                                    Map<String, Integer> costBalances) {
         HashMap<Integer, ItemStack> items = gs.getItems();
         if (!items.containsKey(slot)) return;
         ItemStack stack = items.get(slot);
@@ -565,7 +570,14 @@ public class CSUtil {
                     }
                     case "cost": {
                         int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
-                        isBuy = need > 0 && checkCostNeed(buy[2], need, player);
+                        if (need > 0) {
+                            int have = costBalances != null
+                                    ? costBalances.getOrDefault(buy[2], 0)
+                                    : CSCostUtil.checkCost(player.getName(), buy[2]);
+                            isBuy = have >= need;
+                        } else {
+                            isBuy = false;
+                        }
                         takeList.add(lore);
                         break;
                     }
@@ -618,7 +630,9 @@ public class CSUtil {
                     }
                     case "cost": {
                         int need = buy.length > 3 ? parsePositiveInt(buy[3]) : -1;
-                        ok = need > 0 && takeCostNeed(buy[2], need, player);
+                        // CSCostUtil.takeCost performs an atomic UPDATE (plus cache update) in
+                        // MySQL mode, so a single round trip remains on the main thread.
+                        ok = need > 0 && CSCostUtil.takeCost(player.getName(), buy[2], need);
                         break;
                     }
                     case "id": {
@@ -726,6 +740,8 @@ public class CSUtil {
             gs.setItems(items);
             if (mysql) {
                 Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> csb.updateShop(gs));
+            } else {
+                markShopsDirty();
             }
         }
 

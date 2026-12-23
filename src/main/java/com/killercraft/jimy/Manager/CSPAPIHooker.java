@@ -31,7 +31,7 @@ public class CSPAPIHooker extends PlaceholderExpansion {
 
     @Override
     public String getVersion() {
-        return "2.0.1";
+        return "2.0.2";
     }
 
     @Override

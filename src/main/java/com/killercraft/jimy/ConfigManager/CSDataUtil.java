@@ -10,6 +10,9 @@ import org.bukkit.inventory.ItemStack;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -19,6 +22,34 @@ import static com.killercraft.jimy.Utils.CSItemSaveUtil.getItemStack;
 import static com.killercraft.jimy.Utils.CSItemSaveUtil.toData;
 
 public class CSDataUtil {
+    private static volatile boolean playerDataDirty;
+    private static volatile boolean shopsDirty;
+    private static volatile boolean refreshDirty;
+
+    public static void markPlayerDataDirty() {
+        playerDataDirty = true;
+    }
+
+    public static void markShopsDirty() {
+        shopsDirty = true;
+    }
+
+    public static void markRefreshDirty() {
+        refreshDirty = true;
+    }
+
+    public static void saveDataIfDirty() {
+        if (playerDataDirty) saveData();
+    }
+
+    public static void saveShopsIfDirty() {
+        if (shopsDirty) saveShops();
+    }
+
+    public static void saveRefreshIfDirty() {
+        if (refreshDirty) saveRefresh();
+    }
+
     public static void saveData() {
         if (enableMySQL) return;
         File file = new File(CustomShop.root, "playerdata.yml");
@@ -30,14 +61,16 @@ public class CSDataUtil {
             String name = playerEntry.getKey();
             HashMap<String, Integer> dat = playerEntry.getValue();
             if (dat == null) continue;
+            // Keep balances of costs that are temporarily missing from config.yml instead of
+            // silently deleting them on the next save.
             for (Map.Entry<String, Integer> costEntry : dat.entrySet()) {
-                if (costMap.containsKey(costEntry.getKey())) {
-                    data.set(name + "." + costEntry.getKey(), costEntry.getValue());
-                }
+                if (costEntry.getKey() == null || costEntry.getValue() == null) continue;
+                data.set(name + "." + costEntry.getKey(), costEntry.getValue());
             }
         }
         try {
-            data.save(file);
+            saveAtomic(data, file);
+            playerDataDirty = false;
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -53,7 +86,8 @@ public class CSDataUtil {
             ref.set(entry.getKey(), entry.getValue());
         }
         try {
-            ref.save(file);
+            saveAtomic(ref, file);
+            refreshDirty = false;
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -68,12 +102,11 @@ public class CSDataUtil {
             ConfigurationSection sec = data.getConfigurationSection(temp);
             if (sec == null) continue;
             for (String temp2 : sec.getKeys(false)) {
-                if (costMap.containsKey(temp2)) {
-                    playerCost.put(temp2, sec.getInt(temp2));
-                }
+                playerCost.put(temp2, sec.getInt(temp2));
             }
             playerData.put(temp, playerCost);
         }
+        playerDataDirty = false;
     }
 
     public static void saveShops() {
@@ -100,7 +133,8 @@ public class CSDataUtil {
             }
         }
         try {
-            shops.save(file);
+            saveAtomic(shops, file);
+            shopsDirty = false;
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -133,6 +167,7 @@ public class CSDataUtil {
             gs.setItems(items);
             customShops.put(shopName, gs);
         }
+        shopsDirty = false;
     }
 
     public static void loadRefresh() {
@@ -142,6 +177,7 @@ public class CSDataUtil {
         for (String temp : ref.getKeys(false)) {
             refreshShops.put(temp, ref.getInt(temp));
         }
+        refreshDirty = false;
     }
 
     public static FileConfiguration load(File file) {
@@ -155,5 +191,32 @@ public class CSDataUtil {
             }
         }
         return YamlConfiguration.loadConfiguration(file);
+    }
+
+    /**
+     * Writes to a temp file and atomically replaces the target, so a crash or power loss
+     * mid-write cannot leave a truncated YAML file behind.
+     */
+    private static void saveAtomic(FileConfiguration config, File file) throws IOException {
+        File parent = file.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmp = new File(parent, file.getName() + ".tmp");
+        config.save(tmp);
+        try {
+            Files.move(tmp.toPath(), file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            // Some platforms (e.g. Windows) refuse ATOMIC_MOVE over an existing file.
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException fallbackFailed) {
+                config.save(file);
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        }
     }
 }
